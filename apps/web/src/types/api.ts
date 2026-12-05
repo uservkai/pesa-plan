@@ -107,3 +107,115 @@ export interface AuthResponse {
   accessToken: string;
   sessionId: string;
 }
+
+export type AccountType =
+  | 'FUNDRAISING'
+  | 'SHARE_SAVINGS'
+  | 'SAVINGS_LENDING'
+  | 'WELFARE_EMERGENCY'
+  | 'CUSTOM';
+
+export type AccountStatus = 'DRAFT' | 'ACTIVE' | 'SUSPENDED' | 'CLOSED';
+export type ContributionVisibility = 'TRANSPARENT' | 'PRIVATE';
+
+export interface FinancialAccountSummary {
+  id: string;
+  groupId: string;
+  name: string;
+  accountType: AccountType;
+  description: string | null;
+  purpose: string | null;
+  currency: string;
+  status: AccountStatus;
+  contributionVisibility: ContributionVisibility;
+  createdAt: string;
+  recordedBalance: string;
+  postedTransactionCount: number;
+  memberCount: number;
+  currentUserRole: RoleSummary;
+  permissions: string[];
+}
+
+export interface FinancialAccountDetail extends FinancialAccountSummary {
+  totalDebits: string;
+  totalCredits: string;
+  isLedgerBalanced: boolean;
+}
+
+export interface LedgerAccountItem {
+  id: string;
+  code: string;
+  name: string;
+  category: 'ASSET' | 'LIABILITY' | 'EQUITY' | 'INCOME' | 'EXPENSE';
+  normalBalance: 'DEBIT' | 'CREDIT';
+  isSystem: boolean;
+  totalDebits: string;
+  totalCredits: string;
+  balance: string;
+}
+
+export interface AccountLedgerSummary {
+  financialAccountId: string;
+  recordedBalance: string;
+  totalDebits: string;
+  totalCredits: string;
+  isBalanced: boolean;
+  accounts: LedgerAccountItem[];
+}
+
+export interface JournalLineItem {
+  id: string;
+  ledgerAccountId: string;
+  debitAmount: string;
+  creditAmount: string;
+  currency: string;
+  memo: string | null;
+  ledgerAccount: {
+    id: string;
+    code: string;
+    name: string;
+    category: string;
+  };
+}
+
+export interface JournalEntryItem {
+  id: string;
+  entryNumber: string;
+  description: string;
+  postedAt: string;
+  isReversal: boolean;
+  reversedEntryId: string | null;
+  lines: JournalLineItem[];
+}
+
+export interface FinancialTransactionItem {
+  id: string;
+  financialAccountId: string;
+  transactionNumber: string;
+  category: string;
+  status: 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'POSTED' | 'REVERSED';
+  amount: string;
+  currency: string;
+  paymentMethod: string | null;
+  externalReference: string | null;
+  description: string;
+  transactionDate: string;
+  postedAt: string | null;
+  reversedAt: string | null;
+  reversalReason: string | null;
+  reversalOf?: { id: string; transactionNumber: string } | null;
+  recordedBy: { id: string; fullName: string; email: string };
+  approvedBy?: { id: string; fullName: string; email: string } | null;
+  journalEntries: JournalEntryItem[];
+  references?: Array<{ id: string; provider: string; referenceCode: string; rawPayload: unknown }>;
+}
+
+export interface AccountMemberItem {
+  id: string;
+  financialAccountId: string;
+  userId: string;
+  status: string;
+  user: { id: string; fullName: string; email: string; phone: string | null };
+  role: RoleSummary;
+  permissionOverrides: Array<{ permissionCode: string; granted: boolean }>;
+}

@@ -9,8 +9,8 @@ interface AppShellProps {
 const NAV_ITEMS = [
   { to: '/', label: 'Dashboard', phase: '' },
   { to: '/groups', label: 'My Groups', phase: '' },
+  { to: '/accounts', label: 'Financial Accounts', phase: '' },
   { to: '/profile', label: 'My Profile', phase: '' },
-  { to: '/accounts', label: 'Financial Accounts', phase: 'Phase 4' },
   { to: '/transactions', label: 'Transactions', phase: 'Phase 5' },
   { to: '/reconciliation', label: 'Reconciliation', phase: 'Phase 8' },
   { to: '/reports', label: 'Reports', phase: 'Phase 9' },

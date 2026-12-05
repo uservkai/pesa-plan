@@ -13,6 +13,19 @@ export interface ActiveGroupContext {
   permissions: string[];
 }
 
+export interface ActiveAccountContext {
+  membershipId: string;
+  accountId: string;
+  groupId: string;
+  accountStatus: string;
+  accountType: string;
+  currency: string;
+  roleId: string;
+  roleCode: string;
+  roleName: string;
+  permissions: string[];
+}
+
 @Injectable()
 export class RbacService {
   private seeded = false;
@@ -207,5 +220,106 @@ export class RbacService {
     return accountMembership.role.rolePermissions.some(
       (rp) => rp.permission.code === permissionCode,
     );
+  }
+
+  async getActiveAccountContext(
+    financialAccountId: string,
+    userId: string,
+  ): Promise<ActiveAccountContext | null> {
+    const accountMembership = await this.prisma.accountMembership.findUnique({
+      where: {
+        financialAccountId_userId: {
+          financialAccountId,
+          userId,
+        },
+      },
+      include: {
+        financialAccount: {
+          select: {
+            id: true,
+            groupId: true,
+            status: true,
+            accountType: true,
+            currency: true,
+          },
+        },
+        role: {
+          include: {
+            rolePermissions: {
+              include: {
+                permission: { select: { code: true } },
+              },
+            },
+          },
+        },
+        permissionOverrides: {
+          include: {
+            permission: { select: { code: true } },
+          },
+        },
+      },
+    });
+
+    if (!accountMembership || accountMembership.status !== AccountMembershipStatus.ACTIVE) {
+      return null;
+    }
+
+    const groupContext = await this.getActiveGroupContext(
+      accountMembership.financialAccount.groupId,
+      userId,
+    );
+    if (!groupContext) {
+      return null;
+    }
+
+    const effectivePermissions = new Set(
+      accountMembership.role.rolePermissions.map((rp) => rp.permission.code),
+    );
+    for (const override of accountMembership.permissionOverrides) {
+      if (override.granted) {
+        effectivePermissions.add(override.permission.code);
+      } else {
+        effectivePermissions.delete(override.permission.code);
+      }
+    }
+
+    return {
+      membershipId: accountMembership.id,
+      accountId: accountMembership.financialAccount.id,
+      groupId: accountMembership.financialAccount.groupId,
+      accountStatus: accountMembership.financialAccount.status,
+      accountType: accountMembership.financialAccount.accountType,
+      currency: accountMembership.financialAccount.currency,
+      roleId: accountMembership.role.id,
+      roleCode: accountMembership.role.code,
+      roleName: accountMembership.role.name,
+      permissions: Array.from(effectivePermissions),
+    };
+  }
+
+  async listAccountAssignableRoles() {
+    await this.ensureSystemRolesAndPermissions();
+    const roles = await this.prisma.role.findMany({
+      where: {
+        scope: { in: [RoleScope.ACCOUNT, RoleScope.GROUP] },
+      },
+      include: {
+        rolePermissions: {
+          include: {
+            permission: { select: { code: true } },
+          },
+        },
+      },
+      orderBy: { name: 'asc' },
+    });
+
+    return roles.map((role) => ({
+      id: role.id,
+      code: role.code,
+      name: role.name,
+      description: role.description,
+      scope: role.scope,
+      permissions: role.rolePermissions.map((rp) => rp.permission.code),
+    }));
   }
 }

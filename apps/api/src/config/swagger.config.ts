@@ -21,6 +21,8 @@ export function setupSwagger(app: INestApplication): void {
     .addTag('Auth', 'Authentication, session management, and password recovery')
     .addTag('Users', 'Authenticated user profile, groups, and invitations')
     .addTag('Groups', 'Group management, memberships, invitations, and role access control')
+    .addTag('Financial Accounts', 'Group financial accounts, configuration, and account-level RBAC')
+    .addTag('Ledger & Transactions', 'Double-entry chart of accounts, journal posting, and reversals')
     .build();
 
   const document = SwaggerModule.createDocument(app, swaggerConfig);

@@ -1,9 +1,17 @@
 import { getApiBaseUrl } from '../config/env';
 import type {
+  AccountLedgerSummary,
+  AccountMemberItem,
+  AccountType,
   AuthResponse,
+  ContributionVisibility,
+  FinancialAccountDetail,
+  FinancialAccountSummary,
+  FinancialTransactionItem,
   GroupInvitation,
   GroupMember,
   GroupSummary,
+  LedgerAccountItem,
   MembershipRequestItem,
   RoleSummary,
   UserProfile,
@@ -317,5 +325,132 @@ export const invitationsApi = {
   },
   reject(invitationId: string): Promise<{ id: string; status: string }> {
     return apiRequest(`/invitations/${invitationId}/reject`, { method: 'POST' });
+  },
+};
+
+export const accountsApi = {
+  listByGroup(groupId: string): Promise<FinancialAccountSummary[]> {
+    return apiRequest<FinancialAccountSummary[]>(`/groups/${groupId}/accounts`, { method: 'GET' });
+  },
+  create(
+    groupId: string,
+    payload: {
+      name: string;
+      accountType: AccountType;
+      description?: string;
+      purpose?: string;
+      currency?: string;
+      contributionVisibility?: ContributionVisibility;
+    },
+  ): Promise<FinancialAccountSummary> {
+    return apiRequest<FinancialAccountSummary>(`/groups/${groupId}/accounts`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  getDetails(accountId: string): Promise<FinancialAccountDetail> {
+    return apiRequest<FinancialAccountDetail>(`/accounts/${accountId}`, { method: 'GET' });
+  },
+  update(
+    accountId: string,
+    payload: {
+      name?: string;
+      description?: string | null;
+      purpose?: string | null;
+      contributionVisibility?: ContributionVisibility;
+      status?: 'DRAFT' | 'ACTIVE' | 'SUSPENDED';
+    },
+  ): Promise<FinancialAccountDetail> {
+    return apiRequest<FinancialAccountDetail>(`/accounts/${accountId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  deactivate(accountId: string, status: 'SUSPENDED' | 'CLOSED' = 'CLOSED'): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/deactivate`, {
+      method: 'POST',
+      body: JSON.stringify({ status }),
+    });
+  },
+  listMembers(accountId: string): Promise<AccountMemberItem[]> {
+    return apiRequest<AccountMemberItem[]>(`/accounts/${accountId}/members`, { method: 'GET' });
+  },
+  listRoles(accountId: string): Promise<RoleSummary[]> {
+    return apiRequest<RoleSummary[]>(`/accounts/${accountId}/roles`, { method: 'GET' });
+  },
+  addMember(
+    accountId: string,
+    payload: { userId: string; roleCode: string },
+  ): Promise<AccountMemberItem> {
+    return apiRequest<AccountMemberItem>(`/accounts/${accountId}/members`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  removeMember(accountId: string, memberId: string): Promise<{ id: string; status: string }> {
+    return apiRequest(`/accounts/${accountId}/members/${memberId}`, { method: 'DELETE' });
+  },
+};
+
+export const ledgerApi = {
+  getLedgerSummary(accountId: string): Promise<AccountLedgerSummary> {
+    return apiRequest<AccountLedgerSummary>(`/accounts/${accountId}/ledger`, { method: 'GET' });
+  },
+  listLedgerAccounts(accountId: string): Promise<LedgerAccountItem[]> {
+    return apiRequest<LedgerAccountItem[]>(`/accounts/${accountId}/ledger-accounts`, {
+      method: 'GET',
+    });
+  },
+  listTransactions(accountId: string): Promise<FinancialTransactionItem[]> {
+    return apiRequest<FinancialTransactionItem[]>(`/accounts/${accountId}/transactions`, {
+      method: 'GET',
+    });
+  },
+  getTransaction(transactionId: string): Promise<FinancialTransactionItem> {
+    return apiRequest<FinancialTransactionItem>(`/transactions/${transactionId}`, {
+      method: 'GET',
+    });
+  },
+  createTransaction(
+    accountId: string,
+    payload: {
+      category: string;
+      amount: string;
+      paymentMethod?: string;
+      externalReference?: string;
+      description: string;
+      transactionDate: string;
+      idempotencyKey?: string;
+      postImmediately?: boolean;
+      referenceTransactionId?: string;
+      lines: Array<{
+        ledgerAccountId: string;
+        debitAmount: string;
+        creditAmount: string;
+        memo?: string;
+      }>;
+    },
+  ): Promise<FinancialTransactionItem> {
+    return apiRequest<FinancialTransactionItem>(`/accounts/${accountId}/transactions`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  submitTransaction(transactionId: string): Promise<FinancialTransactionItem> {
+    return apiRequest<FinancialTransactionItem>(`/transactions/${transactionId}/submit`, {
+      method: 'POST',
+    });
+  },
+  postTransaction(transactionId: string): Promise<FinancialTransactionItem> {
+    return apiRequest<FinancialTransactionItem>(`/transactions/${transactionId}/post`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+  reverseTransaction(transactionId: string, reason: string): Promise<FinancialTransactionItem> {
+    return apiRequest<FinancialTransactionItem>(`/transactions/${transactionId}/reverse`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
   },
 };

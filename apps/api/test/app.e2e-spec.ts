@@ -46,6 +46,25 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
     try {
       if (createdGroupIds.length > 0) {
         await prisma.auditLog.deleteMany({ where: { groupId: { in: createdGroupIds } } });
+        await prisma.transactionReference.deleteMany({
+          where: { transaction: { financialAccount: { groupId: { in: createdGroupIds } } } },
+        });
+        await prisma.journalLine.deleteMany({
+          where: { journalEntry: { financialAccount: { groupId: { in: createdGroupIds } } } },
+        });
+        await prisma.journalEntry.deleteMany({
+          where: { financialAccount: { groupId: { in: createdGroupIds } } },
+        });
+        await prisma.financialTransaction.deleteMany({
+          where: { financialAccount: { groupId: { in: createdGroupIds } } },
+        });
+        await prisma.ledgerAccount.deleteMany({
+          where: { financialAccount: { groupId: { in: createdGroupIds } } },
+        });
+        await prisma.accountMembership.deleteMany({
+          where: { financialAccount: { groupId: { in: createdGroupIds } } },
+        });
+        await prisma.financialAccount.deleteMany({ where: { groupId: { in: createdGroupIds } } });
         await prisma.groupInvitation.deleteMany({ where: { groupId: { in: createdGroupIds } } });
         await prisma.membershipRequest.deleteMany({ where: { groupId: { in: createdGroupIds } } });
         await prisma.groupMembership.deleteMany({ where: { groupId: { in: createdGroupIds } } });
@@ -186,7 +205,104 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
       .set('Authorization', `Bearer ${ownerToken}`)
       .expect(400);
 
-    // 11. Logout invalidates session and access token immediately
+    // 11. Phase 3: Financial Accounts & Double-Entry Ledger
+    const acctRes = await ownerAgent
+      .post(`/api/v1/groups/${groupId}/accounts`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ name: 'Welfare Harambee', accountType: 'FUNDRAISING', currency: 'KES' })
+      .expect(201);
+    const accountId: string = acctRes.body.id;
+
+    // Member has NOT been granted access to this account -> 403
+    await memberAgent
+      .get(`/api/v1/accounts/${accountId}`)
+      .set('Authorization', `Bearer ${memberToken}`)
+      .expect(403);
+
+    const ledgerAcctsRes = await ownerAgent
+      .get(`/api/v1/accounts/${accountId}/ledger-accounts`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+    const cashAcct = ledgerAcctsRes.body.find((a: { code: string }) => a.code === '1000');
+    const incomeAcct = ledgerAcctsRes.body.find((a: { code: string }) => a.code === '4000');
+
+    // Unbalanced transaction rejected (400)
+    await ownerAgent
+      .post(`/api/v1/accounts/${accountId}/transactions`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        category: 'CONTRIBUTION',
+        amount: '1000.00',
+        description: 'Unbalanced test',
+        transactionDate: new Date().toISOString(),
+        postImmediately: true,
+        lines: [
+          { ledgerAccountId: cashAcct.id, debitAmount: '1000.00', creditAmount: '0' },
+          { ledgerAccountId: incomeAcct.id, debitAmount: '0', creditAmount: '500.00' },
+        ],
+      })
+      .expect(400);
+
+    // Balanced transaction posted atomically
+    const txRes = await ownerAgent
+      .post(`/api/v1/accounts/${accountId}/transactions`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        category: 'CONTRIBUTION',
+        amount: '1500.00',
+        description: 'E2E Contribution',
+        transactionDate: new Date().toISOString(),
+        idempotencyKey: `e2e-idem-${suffix}`,
+        postImmediately: true,
+        lines: [
+          { ledgerAccountId: cashAcct.id, debitAmount: '1500.00', creditAmount: '0' },
+          { ledgerAccountId: incomeAcct.id, debitAmount: '0', creditAmount: '1500.00' },
+        ],
+      })
+      .expect(201);
+    expect(txRes.body.status).toBe('POSTED');
+
+    // Duplicate idempotencyKey rejected (409)
+    await ownerAgent
+      .post(`/api/v1/accounts/${accountId}/transactions`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        category: 'CONTRIBUTION',
+        amount: '1500.00',
+        description: 'E2E Contribution',
+        transactionDate: new Date().toISOString(),
+        idempotencyKey: `e2e-idem-${suffix}`,
+        postImmediately: true,
+        lines: [
+          { ledgerAccountId: cashAcct.id, debitAmount: '1500.00', creditAmount: '0' },
+          { ledgerAccountId: incomeAcct.id, debitAmount: '0', creditAmount: '1500.00' },
+        ],
+      })
+      .expect(409);
+
+    // Derived ledger balance = 1500.00
+    const ledgerAfterPost = await ownerAgent
+      .get(`/api/v1/accounts/${accountId}/ledger`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+    expect(ledgerAfterPost.body.recordedBalance).toBe('1500.00');
+    expect(ledgerAfterPost.body.isBalanced).toBe(true);
+
+    // Reversal brings derived balance back to 0.00
+    await ownerAgent
+      .post(`/api/v1/transactions/${txRes.body.id}/reverse`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ reason: 'E2E reversal test' })
+      .expect(200);
+
+    const ledgerAfterRev = await ownerAgent
+      .get(`/api/v1/accounts/${accountId}/ledger`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+    expect(ledgerAfterRev.body.recordedBalance).toBe('0.00');
+    expect(ledgerAfterRev.body.isBalanced).toBe(true);
+
+    // 12. Logout invalidates session and access token immediately
     await ownerAgent
       .post('/api/v1/auth/logout')
       .set('Authorization', `Bearer ${ownerToken}`)

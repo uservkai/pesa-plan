@@ -2,6 +2,8 @@ import type { ReactNode } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AppShell } from './layouts/AppShell';
+import { AccountDetailPage } from './pages/AccountDetailPage';
+import { AccountsPage } from './pages/AccountsPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { GroupDetailPage } from './pages/GroupDetailPage';
 import { GroupsPage } from './pages/GroupsPage';
@@ -119,11 +121,15 @@ export function App() {
           path="/accounts"
           element={
             <ProtectedLayout>
-              <ModuleRoadmapNotice
-                title="Financial Accounts"
-                phase="Phase 4"
-                description="Independent group financial accounts (Fundraising, Share-Based Savings, Savings & Lending, Welfare, Custom) with account-level permissions will be enabled in Phase 4."
-              />
+              <AccountsPage />
+            </ProtectedLayout>
+          }
+        />
+        <Route
+          path="/accounts/:accountId"
+          element={
+            <ProtectedLayout>
+              <AccountDetailPage />
             </ProtectedLayout>
           }
         />
