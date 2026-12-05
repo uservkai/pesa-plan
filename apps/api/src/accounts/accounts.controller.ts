@@ -108,6 +108,14 @@ export class AccountsController {
     return this.accountsService.deleteAccount(accountId, user.id, req.accountContext!);
   }
 
+  @Get('accounts/:accountId/audit-logs')
+  @UseGuards(AccountPermissionGuard)
+  @RequirePermissions('VIEW_AUDIT_LOG')
+  @ApiOperation({ summary: 'List immutable audit log records for this financial account' })
+  async listAccountAuditLogs(@Param('accountId', ParseUUIDPipe) accountId: string) {
+    return this.accountsService.listAccountAuditLogs(accountId);
+  }
+
   @Get('accounts/:accountId/roles')
   @UseGuards(AccountPermissionGuard)
   @RequirePermissions('VIEW_ACCOUNT')

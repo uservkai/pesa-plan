@@ -16,7 +16,10 @@ describe('AccountsService', () => {
     accountMembership: { create: jest.Mock; findMany: jest.Mock; upsert: jest.Mock };
     groupMembership: { findUnique: jest.Mock };
     journalEntry: { count: jest.Mock };
-    financialTransaction: { count: jest.Mock };
+    financialTransaction: { count: jest.Mock; deleteMany: jest.Mock };
+    transactionReference: { deleteMany: jest.Mock };
+    ledgerAccount: { deleteMany: jest.Mock };
+    auditLog: { updateMany: jest.Mock; findMany: jest.Mock };
     $transaction: jest.Mock;
   };
   let rbacService: { ensureSystemRolesAndPermissions: jest.Mock };
@@ -40,7 +43,10 @@ describe('AccountsService', () => {
       accountMembership: { create: jest.fn(), findMany: jest.fn(), upsert: jest.fn() },
       groupMembership: { findUnique: jest.fn() },
       journalEntry: { count: jest.fn() },
-      financialTransaction: { count: jest.fn() },
+      financialTransaction: { count: jest.fn(), deleteMany: jest.fn() },
+      transactionReference: { deleteMany: jest.fn() },
+      ledgerAccount: { deleteMany: jest.fn() },
+      auditLog: { updateMany: jest.fn(), findMany: jest.fn() },
       $transaction: jest.fn(async (cb: (tx: unknown) => Promise<unknown>) => cb(prisma)),
     };
     rbacService = { ensureSystemRolesAndPermissions: jest.fn().mockResolvedValue(undefined) };
@@ -138,5 +144,137 @@ describe('AccountsService', () => {
 
     await expect(service.deleteAccount('acct-1', 'user-1', ctx)).rejects.toThrow(BadRequestException);
     expect(prisma.financialAccount.delete).not.toHaveBeenCalled();
+  });
+
+  it('lists multiple accounts per group with derived balances', async () => {
+    prisma.accountMembership.findMany.mockResolvedValue([
+      {
+        financialAccount: {
+          id: 'acct-1',
+          groupId: 'grp-1',
+          name: 'Harambee',
+          accountType: AccountType.FUNDRAISING,
+          description: null,
+          purpose: null,
+          currency: 'KES',
+          status: AccountStatus.ACTIVE,
+          contributionVisibility: 'TRANSPARENT',
+          createdAt: new Date(),
+          _count: { transactions: 2, memberships: 3 },
+        },
+        role: {
+          id: 'r-1',
+          code: 'OWNER',
+          name: 'Group Owner',
+          rolePermissions: [{ permission: { code: 'VIEW_ACCOUNT' } }],
+        },
+        permissionOverrides: [],
+      },
+      {
+        financialAccount: {
+          id: 'acct-2',
+          groupId: 'grp-1',
+          name: 'Welfare',
+          accountType: AccountType.WELFARE_EMERGENCY,
+          description: null,
+          purpose: null,
+          currency: 'KES',
+          status: AccountStatus.ACTIVE,
+          contributionVisibility: 'PRIVATE',
+          createdAt: new Date(),
+          _count: { transactions: 0, memberships: 1 },
+        },
+        role: {
+          id: 'r-2',
+          code: 'TREASURER',
+          name: 'Treasurer',
+          rolePermissions: [{ permission: { code: 'VIEW_ACCOUNT' } }],
+        },
+        permissionOverrides: [],
+      },
+    ]);
+    ledgerService.getRecordedBalancesForAccounts.mockResolvedValue(
+      new Map([
+        ['acct-1', '5000.00'],
+        ['acct-2', '0.00'],
+      ]),
+    );
+
+    const accounts = await service.listGroupAccounts('grp-1', 'user-1');
+    expect(accounts).toHaveLength(2);
+    expect(accounts[0].recordedBalance).toBe('5000.00');
+    expect(accounts[1].recordedBalance).toBe('0.00');
+  });
+
+  it('deactivates an account while preserving history and blocks updates to closed accounts', async () => {
+    const ctx: ActiveAccountContext = {
+      membershipId: 'am-1',
+      accountId: 'acct-1',
+      groupId: 'grp-1',
+      accountStatus: 'ACTIVE',
+      accountType: 'FUNDRAISING',
+      currency: 'KES',
+      roleId: 'r-1',
+      roleCode: 'OWNER',
+      roleName: 'Group Owner',
+      permissions: ['CLOSE_ACCOUNT', 'MANAGE_ACCOUNT_SETTINGS'],
+    };
+
+    prisma.financialAccount.findUnique.mockResolvedValueOnce({
+      id: 'acct-1',
+      status: AccountStatus.ACTIVE,
+    });
+    prisma.financialAccount.update.mockResolvedValueOnce({
+      id: 'acct-1',
+      status: AccountStatus.CLOSED,
+    });
+
+    const closed = await service.deactivateAccount('acct-1', 'user-1', ctx, {
+      status: AccountStatus.CLOSED,
+    });
+    expect(closed.status).toBe(AccountStatus.CLOSED);
+    expect(auditService.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'ACCOUNT_DEACTIVATED' }),
+      prisma,
+    );
+
+    prisma.financialAccount.findUnique.mockResolvedValueOnce({
+      id: 'acct-1',
+      status: AccountStatus.CLOSED,
+    });
+    await expect(
+      service.updateAccount('acct-1', 'user-1', ctx, { name: 'Renamed' }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('deletes an unused account and preserves audit trail by unlinking FK', async () => {
+    prisma.financialAccount.findUnique.mockResolvedValue({
+      id: 'acct-unused',
+      name: 'Unused',
+      accountType: AccountType.CUSTOM,
+    });
+    prisma.journalEntry.count.mockResolvedValue(0);
+    prisma.financialTransaction.count.mockResolvedValue(0);
+
+    const ctx: ActiveAccountContext = {
+      membershipId: 'am-1',
+      accountId: 'acct-unused',
+      groupId: 'grp-1',
+      accountStatus: 'ACTIVE',
+      accountType: 'CUSTOM',
+      currency: 'KES',
+      roleId: 'r-1',
+      roleCode: 'OWNER',
+      roleName: 'Group Owner',
+      permissions: ['CLOSE_ACCOUNT'],
+    };
+
+    const res = await service.deleteAccount('acct-unused', 'user-1', ctx);
+    expect(res).toEqual({ deleted: true, id: 'acct-unused' });
+    expect(prisma.auditLog.updateMany).toHaveBeenCalledWith({
+      where: { financialAccountId: 'acct-unused' },
+      data: { financialAccountId: null },
+    });
+    expect(prisma.financialAccount.delete).toHaveBeenCalledWith({ where: { id: 'acct-unused' } });
   });
 });

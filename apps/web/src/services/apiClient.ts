@@ -3,6 +3,7 @@ import type {
   AccountLedgerSummary,
   AccountMemberItem,
   AccountType,
+  AuditLogItem,
   AuthResponse,
   ContributionVisibility,
   FinancialAccountDetail,
@@ -372,6 +373,14 @@ export const accountsApi = {
       body: JSON.stringify({ status }),
     });
   },
+  delete(accountId: string): Promise<{ deleted: boolean; id: string }> {
+    return apiRequest<{ deleted: boolean; id: string }>(`/accounts/${accountId}`, {
+      method: 'DELETE',
+    });
+  },
+  listAuditLogs(accountId: string): Promise<AuditLogItem[]> {
+    return apiRequest<AuditLogItem[]>(`/accounts/${accountId}/audit-logs`, { method: 'GET' });
+  },
   listMembers(accountId: string): Promise<AccountMemberItem[]> {
     return apiRequest<AccountMemberItem[]>(`/accounts/${accountId}/members`, { method: 'GET' });
   },
@@ -399,6 +408,20 @@ export const ledgerApi = {
   listLedgerAccounts(accountId: string): Promise<LedgerAccountItem[]> {
     return apiRequest<LedgerAccountItem[]>(`/accounts/${accountId}/ledger-accounts`, {
       method: 'GET',
+    });
+  },
+  createLedgerAccount(
+    accountId: string,
+    payload: {
+      code: string;
+      name: string;
+      category: 'ASSET' | 'LIABILITY' | 'EQUITY' | 'INCOME' | 'EXPENSE';
+      normalBalance: 'DEBIT' | 'CREDIT';
+    },
+  ): Promise<LedgerAccountItem> {
+    return apiRequest<LedgerAccountItem>(`/accounts/${accountId}/ledger-accounts`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   },
   listTransactions(accountId: string): Promise<FinancialTransactionItem[]> {

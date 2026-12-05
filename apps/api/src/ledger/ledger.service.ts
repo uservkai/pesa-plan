@@ -277,118 +277,123 @@ export class LedgerService {
     const txNumber = this.generateCode('TXN');
     const idempotencyKey = dto.idempotencyKey?.trim() || null;
 
-    return this.prisma.$transaction(async (tx) => {
-      // Lock the financial account row to serialize concurrent postings
-      await tx.$executeRaw`SELECT id FROM "FinancialAccount" WHERE id = ${financialAccountId}::uuid FOR UPDATE`;
+    const createdTxId = await this.prisma.$transaction(
+      async (tx) => {
+        // Lock the financial account row to serialize concurrent postings
+        await tx.$executeRaw`SELECT id FROM "FinancialAccount" WHERE id = ${financialAccountId}::uuid FOR UPDATE`;
 
-      if (idempotencyKey) {
-        const duplicate = await tx.financialTransaction.findUnique({
-          where: {
-            financialAccountId_idempotencyKey: {
-              financialAccountId,
-              idempotencyKey,
+        if (idempotencyKey) {
+          const duplicate = await tx.financialTransaction.findUnique({
+            where: {
+              financialAccountId_idempotencyKey: {
+                financialAccountId,
+                idempotencyKey,
+              },
             },
+          });
+          if (duplicate) {
+            throw new ConflictException(
+              `Duplicate transaction prevented (idempotencyKey "${idempotencyKey}" already used).`,
+            );
+          }
+        }
+
+        const now = new Date();
+        const isPosted = Boolean(dto.postImmediately);
+
+        const createdTx = await tx.financialTransaction.create({
+          data: {
+            financialAccountId,
+            transactionNumber: txNumber,
+            category: dto.category,
+            status: isPosted ? TransactionStatus.POSTED : TransactionStatus.DRAFT,
+            amount: new Prisma.Decimal(txAmount.toFixed(4)),
+            currency: accountContext.currency,
+            paymentMethod: dto.paymentMethod ?? null,
+            externalReference: dto.externalReference?.trim() || null,
+            description: dto.description.trim(),
+            transactionDate: new Date(dto.transactionDate),
+            recordedById: actorUserId,
+            approvedById: isPosted ? actorUserId : null,
+            postedAt: isPosted ? now : null,
+            idempotencyKey,
           },
         });
-        if (duplicate) {
-          throw new ConflictException(
-            `Duplicate transaction prevented (idempotencyKey "${idempotencyKey}" already used).`,
+
+        if (dto.referenceTransactionId) {
+          await tx.transactionReference.create({
+            data: {
+              transactionId: createdTx.id,
+              provider: ADJUSTMENT_REF_PROVIDER,
+              referenceCode: dto.referenceTransactionId,
+            },
+          });
+        }
+
+        if (isPosted) {
+          const entry = await this.createJournalEntryForTransaction(
+            tx,
+            financialAccountId,
+            createdTx.id,
+            createdTx.description,
+            accountContext.currency,
+            actorUserId,
+            now,
+            dto.lines,
+          );
+
+          await this.auditService.log(
+            {
+              actorUserId,
+              groupId: accountContext.groupId,
+              financialAccountId,
+              action:
+                dto.category === TransactionCategory.ADJUSTMENT
+                  ? 'TRANSACTION_ADJUSTMENT_POSTED'
+                  : 'TRANSACTION_POSTED',
+              resourceType: 'FinancialTransaction',
+              resourceId: createdTx.id,
+              newValues: {
+                transactionNumber: createdTx.transactionNumber,
+                amount: formatMoneyString(txAmount),
+                entryNumber: entry.entryNumber,
+              },
+            },
+            tx,
+          );
+        } else {
+          await tx.transactionReference.create({
+            data: {
+              transactionId: createdTx.id,
+              provider: PROPOSED_JOURNAL_PROVIDER,
+              referenceCode: txNumber,
+              rawPayload: dto.lines as unknown as Prisma.InputJsonValue,
+            },
+          });
+
+          await this.auditService.log(
+            {
+              actorUserId,
+              groupId: accountContext.groupId,
+              financialAccountId,
+              action: 'TRANSACTION_DRAFT_CREATED',
+              resourceType: 'FinancialTransaction',
+              resourceId: createdTx.id,
+              newValues: {
+                transactionNumber: createdTx.transactionNumber,
+                amount: formatMoneyString(txAmount),
+              },
+            },
+            tx,
           );
         }
-      }
 
-      const now = new Date();
-      const isPosted = Boolean(dto.postImmediately);
+        return createdTx.id;
+      },
+      { maxWait: 10000, timeout: 20000 },
+    );
 
-      const createdTx = await tx.financialTransaction.create({
-        data: {
-          financialAccountId,
-          transactionNumber: txNumber,
-          category: dto.category,
-          status: isPosted ? TransactionStatus.POSTED : TransactionStatus.DRAFT,
-          amount: new Prisma.Decimal(txAmount.toFixed(4)),
-          currency: accountContext.currency,
-          paymentMethod: dto.paymentMethod ?? null,
-          externalReference: dto.externalReference?.trim() || null,
-          description: dto.description.trim(),
-          transactionDate: new Date(dto.transactionDate),
-          recordedById: actorUserId,
-          approvedById: isPosted ? actorUserId : null,
-          postedAt: isPosted ? now : null,
-          idempotencyKey,
-        },
-      });
-
-      if (dto.referenceTransactionId) {
-        await tx.transactionReference.create({
-          data: {
-            transactionId: createdTx.id,
-            provider: ADJUSTMENT_REF_PROVIDER,
-            referenceCode: dto.referenceTransactionId,
-          },
-        });
-      }
-
-      if (isPosted) {
-        const entry = await this.createJournalEntryForTransaction(
-          tx,
-          financialAccountId,
-          createdTx.id,
-          createdTx.description,
-          accountContext.currency,
-          actorUserId,
-          now,
-          dto.lines,
-        );
-
-        await this.auditService.log(
-          {
-            actorUserId,
-            groupId: accountContext.groupId,
-            financialAccountId,
-            action:
-              dto.category === TransactionCategory.ADJUSTMENT
-                ? 'TRANSACTION_ADJUSTMENT_POSTED'
-                : 'TRANSACTION_POSTED',
-            resourceType: 'FinancialTransaction',
-            resourceId: createdTx.id,
-            newValues: {
-              transactionNumber: createdTx.transactionNumber,
-              amount: formatMoneyString(txAmount),
-              entryNumber: entry.entryNumber,
-            },
-          },
-          tx,
-        );
-      } else {
-        await tx.transactionReference.create({
-          data: {
-            transactionId: createdTx.id,
-            provider: PROPOSED_JOURNAL_PROVIDER,
-            referenceCode: txNumber,
-            rawPayload: dto.lines as unknown as Prisma.InputJsonValue,
-          },
-        });
-
-        await this.auditService.log(
-          {
-            actorUserId,
-            groupId: accountContext.groupId,
-            financialAccountId,
-            action: 'TRANSACTION_DRAFT_CREATED',
-            resourceType: 'FinancialTransaction',
-            resourceId: createdTx.id,
-            newValues: {
-              transactionNumber: createdTx.transactionNumber,
-              amount: formatMoneyString(txAmount),
-            },
-          },
-          tx,
-        );
-      }
-
-      return this.loadTransactionDetails(createdTx.id, tx);
-    });
+    return this.loadTransactionDetails(createdTxId);
   }
 
   async submitTransaction(transactionId: string, actorUserId: string) {
@@ -417,26 +422,29 @@ export class LedgerService {
       );
     }
 
-    return this.prisma.$transaction(async (tx) => {
-      await tx.financialTransaction.update({
-        where: { id: existing.id },
-        data: { status: TransactionStatus.SUBMITTED },
-      });
+    await this.prisma.$transaction(
+      async (tx) => {
+        await tx.financialTransaction.update({
+          where: { id: existing.id },
+          data: { status: TransactionStatus.SUBMITTED },
+        });
 
-      await this.auditService.log(
-        {
-          actorUserId,
-          groupId: accountContext.groupId,
-          financialAccountId: existing.financialAccountId,
-          action: 'TRANSACTION_SUBMITTED',
-          resourceType: 'FinancialTransaction',
-          resourceId: existing.id,
-        },
-        tx,
-      );
+        await this.auditService.log(
+          {
+            actorUserId,
+            groupId: accountContext.groupId,
+            financialAccountId: existing.financialAccountId,
+            action: 'TRANSACTION_SUBMITTED',
+            resourceType: 'FinancialTransaction',
+            resourceId: existing.id,
+          },
+          tx,
+        );
+      },
+      { maxWait: 10000, timeout: 20000 },
+    );
 
-      return this.loadTransactionDetails(existing.id, tx);
-    });
+    return this.loadTransactionDetails(existing.id);
   }
 
   async postTransaction(
@@ -484,61 +492,66 @@ export class LedgerService {
     const txAmount = toDecimal(existing.amount.toString());
     await this.validateJournalLines(existing.financialAccountId, txAmount, proposedLines);
 
-    return this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT id FROM "FinancialAccount" WHERE id = ${existing.financialAccountId}::uuid FOR UPDATE`;
+    const postedId = await this.prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT id FROM "FinancialAccount" WHERE id = ${existing.financialAccountId}::uuid FOR UPDATE`;
 
-      const current = await tx.financialTransaction.findUnique({
-        where: { id: existing.id },
-      });
-      if (!current) {
-        throw new NotFoundException('Transaction not found.');
-      }
-      if (
-        current.status === TransactionStatus.POSTED ||
-        current.status === TransactionStatus.REVERSED
-      ) {
-        throw new ConflictException('Transaction has already been posted.');
-      }
+        const current = await tx.financialTransaction.findUnique({
+          where: { id: existing.id },
+        });
+        if (!current) {
+          throw new NotFoundException('Transaction not found.');
+        }
+        if (
+          current.status === TransactionStatus.POSTED ||
+          current.status === TransactionStatus.REVERSED
+        ) {
+          throw new ConflictException('Transaction has already been posted.');
+        }
 
-      const now = new Date();
-      await tx.financialTransaction.update({
-        where: { id: current.id },
-        data: {
-          status: TransactionStatus.POSTED,
-          approvedById: actorUserId,
-          postedAt: now,
-        },
-      });
-
-      const entry = await this.createJournalEntryForTransaction(
-        tx,
-        current.financialAccountId,
-        current.id,
-        current.description,
-        current.currency,
-        actorUserId,
-        now,
-        proposedLines,
-      );
-
-      await this.auditService.log(
-        {
-          actorUserId,
-          groupId: accountContext.groupId,
-          financialAccountId: current.financialAccountId,
-          action: 'TRANSACTION_POSTED',
-          resourceType: 'FinancialTransaction',
-          resourceId: current.id,
-          newValues: {
-            transactionNumber: current.transactionNumber,
-            entryNumber: entry.entryNumber,
+        const now = new Date();
+        await tx.financialTransaction.update({
+          where: { id: current.id },
+          data: {
+            status: TransactionStatus.POSTED,
+            approvedById: actorUserId,
+            postedAt: now,
           },
-        },
-        tx,
-      );
+        });
 
-      return this.loadTransactionDetails(current.id, tx);
-    });
+        const entry = await this.createJournalEntryForTransaction(
+          tx,
+          current.financialAccountId,
+          current.id,
+          current.description,
+          current.currency,
+          actorUserId,
+          now,
+          proposedLines,
+        );
+
+        await this.auditService.log(
+          {
+            actorUserId,
+            groupId: accountContext.groupId,
+            financialAccountId: current.financialAccountId,
+            action: 'TRANSACTION_POSTED',
+            resourceType: 'FinancialTransaction',
+            resourceId: current.id,
+            newValues: {
+              transactionNumber: current.transactionNumber,
+              entryNumber: entry.entryNumber,
+            },
+          },
+          tx,
+        );
+
+        return current.id;
+      },
+      { maxWait: 10000, timeout: 20000 },
+    );
+
+    return this.loadTransactionDetails(postedId);
   }
 
   async reverseTransaction(
@@ -576,106 +589,111 @@ export class LedgerService {
       );
     }
 
-    return this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT id FROM "FinancialAccount" WHERE id = ${existing.financialAccountId}::uuid FOR UPDATE`;
+    const reversalTxId = await this.prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT id FROM "FinancialAccount" WHERE id = ${existing.financialAccountId}::uuid FOR UPDATE`;
 
-      const current = await tx.financialTransaction.findUnique({
-        where: { id: existing.id },
-      });
-      if (!current) {
-        throw new NotFoundException('Transaction not found.');
-      }
-      if (current.status === TransactionStatus.REVERSED) {
-        throw new ConflictException('This transaction has already been reversed.');
-      }
-      if (current.status !== TransactionStatus.POSTED) {
-        throw new BadRequestException(
-          'Only POSTED transactions can be reversed.',
-        );
-      }
+        const current = await tx.financialTransaction.findUnique({
+          where: { id: existing.id },
+        });
+        if (!current) {
+          throw new NotFoundException('Transaction not found.');
+        }
+        if (current.status === TransactionStatus.REVERSED) {
+          throw new ConflictException('This transaction has already been reversed.');
+        }
+        if (current.status !== TransactionStatus.POSTED) {
+          throw new BadRequestException(
+            'Only POSTED transactions can be reversed.',
+          );
+        }
 
-      const originalEntry = existing.journalEntries[0];
-      if (!originalEntry || originalEntry.lines.length < 2) {
-        throw new BadRequestException('Original posted journal entry is missing.');
-      }
+        const originalEntry = existing.journalEntries[0];
+        if (!originalEntry || originalEntry.lines.length < 2) {
+          throw new BadRequestException('Original posted journal entry is missing.');
+        }
 
-      const now = new Date();
-      const reversalTxNumber = this.generateCode('REV');
-      const reason = dto.reason.trim();
+        const now = new Date();
+        const reversalTxNumber = this.generateCode('REV');
+        const reason = dto.reason.trim();
 
-      const reversalTx = await tx.financialTransaction.create({
-        data: {
-          financialAccountId: current.financialAccountId,
-          transactionNumber: reversalTxNumber,
-          category: TransactionCategory.REVERSAL,
-          status: TransactionStatus.POSTED,
-          amount: current.amount,
-          currency: current.currency,
-          paymentMethod: current.paymentMethod,
-          externalReference: current.externalReference,
-          description: `Reversal of ${current.transactionNumber}: ${reason}`,
-          transactionDate: now,
-          recordedById: actorUserId,
-          approvedById: actorUserId,
-          postedAt: now,
-          reversalOfId: current.id,
-          reversalReason: reason,
-        },
-      });
-
-      const reversingEntry = await tx.journalEntry.create({
-        data: {
-          financialAccountId: current.financialAccountId,
-          transactionId: reversalTx.id,
-          entryNumber: this.generateCode('JRN'),
-          description: `Reversal of ${originalEntry.entryNumber}: ${reason}`,
-          postedAt: now,
-          postedById: actorUserId,
-          isReversal: true,
-          reversedEntryId: originalEntry.id,
-          lines: {
-            create: originalEntry.lines.map((line) => ({
-              ledgerAccountId: line.ledgerAccountId,
-              debitAmount: line.creditAmount,
-              creditAmount: line.debitAmount,
-              currency: line.currency,
-              memo: line.memo ? `Reversal: ${line.memo}` : 'Reversal entry',
-            })),
+        const reversalTx = await tx.financialTransaction.create({
+          data: {
+            financialAccountId: current.financialAccountId,
+            transactionNumber: reversalTxNumber,
+            category: TransactionCategory.REVERSAL,
+            status: TransactionStatus.POSTED,
+            amount: current.amount,
+            currency: current.currency,
+            paymentMethod: current.paymentMethod,
+            externalReference: current.externalReference,
+            description: `Reversal of ${current.transactionNumber}: ${reason}`,
+            transactionDate: now,
+            recordedById: actorUserId,
+            approvedById: actorUserId,
+            postedAt: now,
+            reversalOfId: current.id,
+            reversalReason: reason,
           },
-        },
-      });
+        });
 
-      await tx.financialTransaction.update({
-        where: { id: current.id },
-        data: {
-          status: TransactionStatus.REVERSED,
-          reversedById: actorUserId,
-          reversedAt: now,
-          reversalReason: reason,
-        },
-      });
+        const reversingEntry = await tx.journalEntry.create({
+          data: {
+            financialAccountId: current.financialAccountId,
+            transactionId: reversalTx.id,
+            entryNumber: this.generateCode('JRN'),
+            description: `Reversal of ${originalEntry.entryNumber}: ${reason}`,
+            postedAt: now,
+            postedById: actorUserId,
+            isReversal: true,
+            reversedEntryId: originalEntry.id,
+            lines: {
+              create: originalEntry.lines.map((line) => ({
+                ledgerAccountId: line.ledgerAccountId,
+                debitAmount: line.creditAmount,
+                creditAmount: line.debitAmount,
+                currency: line.currency,
+                memo: line.memo ? `Reversal: ${line.memo}` : 'Reversal entry',
+              })),
+            },
+          },
+        });
 
-      await this.auditService.log(
-        {
-          actorUserId,
-          groupId: accountContext.groupId,
-          financialAccountId: current.financialAccountId,
-          action: 'TRANSACTION_REVERSED',
-          resourceType: 'FinancialTransaction',
-          resourceId: current.id,
-          previousValues: { status: TransactionStatus.POSTED },
-          newValues: {
+        await tx.financialTransaction.update({
+          where: { id: current.id },
+          data: {
             status: TransactionStatus.REVERSED,
-            reversalTransactionId: reversalTx.id,
-            reversingEntryNumber: reversingEntry.entryNumber,
-            reason,
+            reversedById: actorUserId,
+            reversedAt: now,
+            reversalReason: reason,
           },
-        },
-        tx,
-      );
+        });
 
-      return this.loadTransactionDetails(reversalTx.id, tx);
-    });
+        await this.auditService.log(
+          {
+            actorUserId,
+            groupId: accountContext.groupId,
+            financialAccountId: current.financialAccountId,
+            action: 'TRANSACTION_REVERSED',
+            resourceType: 'FinancialTransaction',
+            resourceId: current.id,
+            previousValues: { status: TransactionStatus.POSTED },
+            newValues: {
+              status: TransactionStatus.REVERSED,
+              reversalTransactionId: reversalTx.id,
+              reversingEntryNumber: reversingEntry.entryNumber,
+              reason,
+            },
+          },
+          tx,
+        );
+
+        return reversalTx.id;
+      },
+      { maxWait: 10000, timeout: 20000 },
+    );
+
+    return this.loadTransactionDetails(reversalTxId);
   }
 
   async listTransactions(financialAccountId: string) {
@@ -685,6 +703,8 @@ export class LedgerService {
         recordedBy: { select: { id: true, fullName: true, email: true } },
         approvedBy: { select: { id: true, fullName: true, email: true } },
         reversedBy: { select: { id: true, fullName: true, email: true } },
+        reversalOf: { select: { id: true, transactionNumber: true } },
+        reversedByTransactions: { select: { id: true, transactionNumber: true, createdAt: true } },
         journalEntries: {
           include: {
             lines: {

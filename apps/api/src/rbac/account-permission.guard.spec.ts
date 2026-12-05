@@ -75,5 +75,14 @@ describe('AccountPermissionGuard', () => {
     await expect(
       guard.canActivate(createContext(accountA, ['MANAGE_TRANSACTIONS'])),
     ).rejects.toThrow(ForbiddenException);
+    await expect(
+      guard.canActivate(createContext(accountA, ['APPROVE_EXPENSE'])),
+    ).rejects.toThrow(ForbiddenException);
+    await expect(
+      guard.canActivate(createContext(accountA, ['RECONCILE_TRANSACTIONS'])),
+    ).rejects.toThrow(ForbiddenException);
+    await expect(
+      guard.canActivate(createContext(accountA, ['EXPORT_REPORTS'])),
+    ).rejects.toThrow(ForbiddenException);
   });
 });

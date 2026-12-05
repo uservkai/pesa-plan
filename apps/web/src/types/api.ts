@@ -204,10 +204,22 @@ export interface FinancialTransactionItem {
   reversedAt: string | null;
   reversalReason: string | null;
   reversalOf?: { id: string; transactionNumber: string } | null;
+  reversedByTransactions?: Array<{ id: string; transactionNumber: string; createdAt: string }>;
   recordedBy: { id: string; fullName: string; email: string };
   approvedBy?: { id: string; fullName: string; email: string } | null;
   journalEntries: JournalEntryItem[];
   references?: Array<{ id: string; provider: string; referenceCode: string; rawPayload: unknown }>;
+}
+
+export interface AuditLogItem {
+  id: string;
+  action: string;
+  resourceType: string;
+  resourceId: string | null;
+  previousValues: unknown;
+  newValues: unknown;
+  createdAt: string;
+  actor: { id: string; fullName: string; email: string } | null;
 }
 
 export interface AccountMemberItem {

@@ -53,59 +53,62 @@ export class AccountsService {
     const status = dto.status ?? AccountStatus.ACTIVE;
     const currency = (dto.currency ?? group.currency).trim().toUpperCase();
 
-    const account = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.financialAccount.create({
-        data: {
-          groupId,
-          name: dto.name.trim(),
-          accountType: dto.accountType,
-          description: dto.description?.trim() || null,
-          purpose: dto.purpose?.trim() || null,
-          currency,
-          status,
-          contributionVisibility: dto.contributionVisibility ?? ContributionVisibility.TRANSPARENT,
-          openingDate: status === AccountStatus.ACTIVE ? new Date() : null,
-          createdById: actorUserId,
-        },
-      });
-
-      await tx.accountConfiguration.create({
-        data: {
-          financialAccountId: created.id,
-        },
-      });
-
-      await tx.accountMembership.create({
-        data: {
-          financialAccountId: created.id,
-          userId: actorUserId,
-          roleId: ownerRole.id,
-          status: AccountMembershipStatus.ACTIVE,
-        },
-      });
-
-      await this.ledgerService.seedDefaultChartOfAccounts(created.id, tx);
-
-      await this.auditService.log(
-        {
-          actorUserId,
-          groupId,
-          financialAccountId: created.id,
-          action: 'ACCOUNT_CREATED',
-          resourceType: 'FinancialAccount',
-          resourceId: created.id,
-          newValues: {
-            name: created.name,
-            accountType: created.accountType,
-            currency: created.currency,
-            status: created.status,
+    const account = await this.prisma.$transaction(
+      async (tx) => {
+        const created = await tx.financialAccount.create({
+          data: {
+            groupId,
+            name: dto.name.trim(),
+            accountType: dto.accountType,
+            description: dto.description?.trim() || null,
+            purpose: dto.purpose?.trim() || null,
+            currency,
+            status,
+            contributionVisibility: dto.contributionVisibility ?? ContributionVisibility.TRANSPARENT,
+            openingDate: status === AccountStatus.ACTIVE ? new Date() : null,
+            createdById: actorUserId,
           },
-        },
-        tx,
-      );
+        });
 
-      return created;
-    });
+        await tx.accountConfiguration.create({
+          data: {
+            financialAccountId: created.id,
+          },
+        });
+
+        await tx.accountMembership.create({
+          data: {
+            financialAccountId: created.id,
+            userId: actorUserId,
+            roleId: ownerRole.id,
+            status: AccountMembershipStatus.ACTIVE,
+          },
+        });
+
+        await this.ledgerService.seedDefaultChartOfAccounts(created.id, tx);
+
+        await this.auditService.log(
+          {
+            actorUserId,
+            groupId,
+            financialAccountId: created.id,
+            action: 'ACCOUNT_CREATED',
+            resourceType: 'FinancialAccount',
+            resourceId: created.id,
+            newValues: {
+              name: created.name,
+              accountType: created.accountType,
+              currency: created.currency,
+              status: created.status,
+            },
+          },
+          tx,
+        );
+
+        return created;
+      },
+      { maxWait: 10000, timeout: 20000 },
+    );
 
     return {
       ...account,
@@ -352,28 +355,47 @@ export class AccountsService {
       );
     }
 
-    await this.prisma.$transaction(async (tx) => {
-      await tx.transactionReference.deleteMany({
-        where: { transaction: { financialAccountId: accountId } },
-      });
-      await tx.financialTransaction.deleteMany({ where: { financialAccountId: accountId } });
-      await tx.ledgerAccount.deleteMany({ where: { financialAccountId: accountId } });
-      await tx.financialAccount.delete({ where: { id: accountId } });
+    await this.prisma.$transaction(
+      async (tx) => {
+        await tx.transactionReference.deleteMany({
+          where: { transaction: { financialAccountId: accountId } },
+        });
+        await tx.financialTransaction.deleteMany({ where: { financialAccountId: accountId } });
+        await tx.ledgerAccount.deleteMany({ where: { financialAccountId: accountId } });
+        // Preserve immutable audit trail while unlinking the deleted account FK
+        await tx.auditLog.updateMany({
+          where: { financialAccountId: accountId },
+          data: { financialAccountId: null },
+        });
+        await tx.financialAccount.delete({ where: { id: accountId } });
 
-      await this.auditService.log(
-        {
-          actorUserId,
-          groupId: context.groupId,
-          action: 'ACCOUNT_DELETED',
-          resourceType: 'FinancialAccount',
-          resourceId: accountId,
-          previousValues: { name: existing.name, accountType: existing.accountType },
-        },
-        tx,
-      );
-    });
+        await this.auditService.log(
+          {
+            actorUserId,
+            groupId: context.groupId,
+            action: 'ACCOUNT_DELETED',
+            resourceType: 'FinancialAccount',
+            resourceId: accountId,
+            previousValues: { name: existing.name, accountType: existing.accountType },
+          },
+          tx,
+        );
+      },
+      { maxWait: 10000, timeout: 20000 },
+    );
 
     return { deleted: true, id: accountId };
+  }
+
+  async listAccountAuditLogs(accountId: string) {
+    return this.prisma.auditLog.findMany({
+      where: { financialAccountId: accountId },
+      include: {
+        actor: { select: { id: true, fullName: true, email: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
   }
 
   async listAccountMembers(accountId: string) {

@@ -302,6 +302,75 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
     expect(ledgerAfterRev.body.recordedBalance).toBe('0.00');
     expect(ledgerAfterRev.body.isBalanced).toBe(true);
 
+    // Draft -> Submit -> Post -> Adjustment -> Audit log -> Deactivate -> Delete protection
+    const draftRes = await ownerAgent
+      .post(`/api/v1/accounts/${accountId}/transactions`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        category: 'ADJUSTMENT',
+        amount: '250.00',
+        description: 'Adjustment entry',
+        transactionDate: new Date().toISOString(),
+        postImmediately: false,
+        referenceTransactionId: txRes.body.id,
+        lines: [
+          { ledgerAccountId: cashAcct.id, debitAmount: '250.00', creditAmount: '0' },
+          { ledgerAccountId: incomeAcct.id, debitAmount: '0', creditAmount: '250.00' },
+        ],
+      })
+      .expect(201);
+    expect(draftRes.body.status).toBe('DRAFT');
+
+    await ownerAgent
+      .post(`/api/v1/transactions/${draftRes.body.id}/submit`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+
+    const postedDraft = await ownerAgent
+      .post(`/api/v1/transactions/${draftRes.body.id}/post`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({})
+      .expect(200);
+    expect(postedDraft.body.status).toBe('POSTED');
+
+    const auditRes = await ownerAgent
+      .get(`/api/v1/accounts/${accountId}/audit-logs`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+    expect(Array.isArray(auditRes.body)).toBe(true);
+    expect(auditRes.body.length).toBeGreaterThanOrEqual(3);
+
+    // Cannot delete account with posted activity (400)
+    await ownerAgent
+      .delete(`/api/v1/accounts/${accountId}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(400);
+
+    // Deactivating preserves history
+    await ownerAgent
+      .post(`/api/v1/accounts/${accountId}/deactivate`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ status: 'CLOSED' })
+      .expect(200);
+
+    const ledgerAfterClose = await ownerAgent
+      .get(`/api/v1/accounts/${accountId}/ledger`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+    expect(ledgerAfterClose.body.recordedBalance).toBe('250.00');
+
+    // Second account in same group (unused) can be created and deleted cleanly
+    const secondAcctRes = await ownerAgent
+      .post(`/api/v1/groups/${groupId}/accounts`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ name: 'Custom Reserve', accountType: 'CUSTOM', currency: 'KES' })
+      .expect(201);
+
+    await ownerAgent
+      .delete(`/api/v1/accounts/${secondAcctRes.body.id}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+
     // 12. Logout invalidates session and access token immediately
     await ownerAgent
       .post('/api/v1/auth/logout')
@@ -312,5 +381,5 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
       .get('/api/v1/users/me')
       .set('Authorization', `Bearer ${ownerToken}`)
       .expect(401);
-  }, 120000);
+  }, 240000);
 });

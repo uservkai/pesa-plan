@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { accountsApi, groupsApi, ledgerApi } from '../services/apiClient';
 import type {
   AccountLedgerSummary,
   AccountMemberItem,
+  AuditLogItem,
+  ContributionVisibility,
   FinancialAccountDetail,
   FinancialTransactionItem,
   GroupMember,
@@ -17,14 +19,33 @@ interface LineDraft {
   memo: string;
 }
 
-function toMinorUnits(val: string): number {
-  const num = Number(val);
-  if (!Number.isFinite(num) || num < 0) return 0;
-  return Math.round(num * 100);
+const SCALE = 10000n;
+
+function parseToMinorUnits(val: string): bigint | null {
+  const trimmed = val.trim();
+  if (!/^\d+(\.\d{1,4})?$/.test(trimmed)) return null;
+  const [whole, frac = ''] = trimmed.split('.');
+  const paddedFrac = frac.padEnd(4, '0');
+  return BigInt(whole) * SCALE + BigInt(paddedFrac);
+}
+
+function formatMinorUnits(units: bigint): string {
+  const whole = units / SCALE;
+  const frac = (units % SCALE).toString().padStart(4, '0');
+  const trimmedFrac = frac.slice(0, 2);
+  const extra = frac.slice(2);
+  return extra === '00' ? `${whole}.${trimmedFrac}` : `${whole}.${frac}`;
+}
+
+function formatMoneyDisplay(val: string): string {
+  const units = parseToMinorUnits(val);
+  if (units === null) return val;
+  return formatMinorUnits(units);
 }
 
 export function AccountDetailPage() {
   const { accountId } = useParams<{ accountId: string }>();
+  const navigate = useNavigate();
 
   const [account, setAccount] = useState<FinancialAccountDetail | null>(null);
   const [ledger, setLedger] = useState<AccountLedgerSummary | null>(null);
@@ -32,12 +53,22 @@ export function AccountDetailPage() {
   const [members, setMembers] = useState<AccountMemberItem[]>([]);
   const [groupMembers, setGroupMembers] = useState<GroupMember[]>([]);
   const [roles, setRoles] = useState<RoleSummary[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const [selectedTx, setSelectedTx] = useState<FinancialTransactionItem | null>(null);
+
+  // Account edit state
+  const [showEditAccount, setShowEditAccount] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editPurpose, setEditPurpose] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editVisibility, setEditVisibility] = useState<ContributionVisibility>('TRANSPARENT');
+  const [editStatus, setEditStatus] = useState<'DRAFT' | 'ACTIVE' | 'SUSPENDED'>('ACTIVE');
+  const [savingAccount, setSavingAccount] = useState(false);
 
   // Transaction form state
   const [txCategory, setTxCategory] = useState('CONTRIBUTION');
@@ -46,6 +77,7 @@ export function AccountDetailPage() {
   const [txExtRef, setTxExtRef] = useState('');
   const [txDescription, setTxDescription] = useState('');
   const [txDate, setTxDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [txReferenceId, setTxReferenceId] = useState('');
   const [postImmediately, setPostImmediately] = useState(true);
   const [lines, setLines] = useState<LineDraft[]>([
     { ledgerAccountId: '', side: 'DEBIT', amount: '', memo: '' },
@@ -59,8 +91,10 @@ export function AccountDetailPage() {
 
   const canRecord = account?.permissions.includes('RECORD_TRANSACTION') ?? false;
   const canManageTx = account?.permissions.includes('MANAGE_TRANSACTIONS') ?? false;
+  const canManageSettings = account?.permissions.includes('MANAGE_ACCOUNT_SETTINGS') ?? false;
   const canManageMembers = account?.permissions.includes('MANAGE_MEMBERS') ?? false;
   const canClose = account?.permissions.includes('CLOSE_ACCOUNT') ?? false;
+  const canViewAudit = account?.permissions.includes('VIEW_AUDIT_LOG') ?? false;
 
   const loadAll = useCallback(async () => {
     if (!accountId) return;
@@ -80,6 +114,14 @@ export function AccountDetailPage() {
       setMembers(memberList);
       setRoles(roleList);
 
+      setEditName(acctData.name);
+      setEditPurpose(acctData.purpose ?? '');
+      setEditDescription(acctData.description ?? '');
+      setEditVisibility(acctData.contributionVisibility);
+      if (acctData.status !== 'CLOSED') {
+        setEditStatus(acctData.status);
+      }
+
       setLines((prev) => {
         if (prev[0]?.ledgerAccountId || ledgerData.accounts.length < 2) return prev;
         const cashAcct = ledgerData.accounts.find((a) => a.code === '1000') ?? ledgerData.accounts[0];
@@ -91,9 +133,23 @@ export function AccountDetailPage() {
         ];
       });
 
+      const extraCalls: Promise<void>[] = [];
       if (acctData.permissions.includes('MANAGE_MEMBERS')) {
-        const gMembers = await groupsApi.listMembers(acctData.groupId);
-        setGroupMembers(gMembers);
+        extraCalls.push(
+          groupsApi.listMembers(acctData.groupId).then((gMembers) => {
+            setGroupMembers(gMembers);
+          }),
+        );
+      }
+      if (acctData.permissions.includes('VIEW_AUDIT_LOG')) {
+        extraCalls.push(
+          accountsApi.listAuditLogs(accountId).then((logs) => {
+            setAuditLogs(logs);
+          }),
+        );
+      }
+      if (extraCalls.length > 0) {
+        await Promise.all(extraCalls);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load financial account.');
@@ -106,13 +162,41 @@ export function AccountDetailPage() {
     void loadAll();
   }, [loadAll]);
 
-  const totalDebitCents = lines
+  const totalDebitUnits = lines
     .filter((l) => l.side === 'DEBIT')
-    .reduce((acc, l) => acc + toMinorUnits(l.amount), 0);
-  const totalCreditCents = lines
+    .reduce<bigint>((acc, l) => acc + (parseToMinorUnits(l.amount) ?? 0n), 0n);
+  const totalCreditUnits = lines
     .filter((l) => l.side === 'CREDIT')
-    .reduce((acc, l) => acc + toMinorUnits(l.amount), 0);
-  const linesBalanced = totalDebitCents > 0 && totalDebitCents === totalCreditCents;
+    .reduce<bigint>((acc, l) => acc + (parseToMinorUnits(l.amount) ?? 0n), 0n);
+  const linesBalanced = totalDebitUnits > 0n && totalDebitUnits === totalCreditUnits;
+
+  async function handleUpdateAccount(event: FormEvent) {
+    event.preventDefault();
+    if (!accountId) return;
+    setError(null);
+    setFeedback(null);
+    if (editName.trim().length < 2) {
+      setError('Account name must be at least 2 characters.');
+      return;
+    }
+    setSavingAccount(true);
+    try {
+      await accountsApi.update(accountId, {
+        name: editName.trim(),
+        purpose: editPurpose.trim() || null,
+        description: editDescription.trim() || null,
+        contributionVisibility: editVisibility,
+        status: editStatus,
+      });
+      setShowEditAccount(false);
+      await loadAll();
+      setFeedback('Account settings updated.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update account.');
+    } finally {
+      setSavingAccount(false);
+    }
+  }
 
   async function handleRecordTransaction(event: FormEvent) {
     event.preventDefault();
@@ -122,6 +206,20 @@ export function AccountDetailPage() {
 
     if (!txAmount.trim() || !txDescription.trim()) {
       setError('Transaction amount and description are required.');
+      return;
+    }
+
+    const parsedTxAmount = parseToMinorUnits(txAmount);
+    if (parsedTxAmount === null || parsedTxAmount <= 0n) {
+      setError('Transaction amount must be a positive decimal with up to 4 decimal places.');
+      return;
+    }
+    if (!linesBalanced) {
+      setError('Journal lines must be balanced (total debits must equal total credits).');
+      return;
+    }
+    if (totalDebitUnits !== parsedTxAmount) {
+      setError('Journal line totals must match the transaction amount.');
       return;
     }
 
@@ -135,6 +233,8 @@ export function AccountDetailPage() {
         description: txDescription.trim(),
         transactionDate: new Date(`${txDate}T12:00:00.000Z`).toISOString(),
         postImmediately: canManageTx ? postImmediately : false,
+        referenceTransactionId:
+          txCategory === 'ADJUSTMENT' && txReferenceId ? txReferenceId : undefined,
         lines: lines.map((l) => ({
           ledgerAccountId: l.ledgerAccountId,
           debitAmount: l.side === 'DEBIT' ? l.amount.trim() || '0' : '0',
@@ -145,6 +245,7 @@ export function AccountDetailPage() {
       setTxAmount('');
       setTxExtRef('');
       setTxDescription('');
+      setTxReferenceId('');
       setLines((prev) => prev.map((l) => ({ ...l, amount: '', memo: '' })));
       await loadAll();
       setFeedback(`Transaction ${created.transactionNumber} recorded (${created.status}).`);
@@ -152,6 +253,18 @@ export function AccountDetailPage() {
       setError(err instanceof Error ? err.message : 'Failed to record transaction.');
     } finally {
       setSubmittingTx(false);
+    }
+  }
+
+  async function handleSubmitTransaction(transactionId: string) {
+    setError(null);
+    setFeedback(null);
+    try {
+      const submitted = await ledgerApi.submitTransaction(transactionId);
+      await loadAll();
+      setFeedback(`Transaction ${submitted.transactionNumber} submitted for posting.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to submit transaction.');
     }
   }
 
@@ -181,16 +294,32 @@ export function AccountDetailPage() {
     }
   }
 
-  async function handleDeactivateAccount() {
+  async function handleDeactivateAccount(targetStatus: 'SUSPENDED' | 'CLOSED' = 'CLOSED') {
     if (!accountId) return;
     setError(null);
     setFeedback(null);
     try {
-      await accountsApi.deactivate(accountId, 'CLOSED');
+      await accountsApi.deactivate(accountId, targetStatus);
       await loadAll();
-      setFeedback('Account closed. Historical ledger records remain preserved.');
+      setFeedback(
+        targetStatus === 'CLOSED'
+          ? 'Account closed. Historical ledger records remain preserved.'
+          : 'Account suspended. Historical ledger records remain preserved.',
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to close account.');
+      setError(err instanceof Error ? err.message : 'Failed to update account status.');
+    }
+  }
+
+  async function handleDeleteAccount() {
+    if (!accountId) return;
+    setError(null);
+    setFeedback(null);
+    try {
+      await accountsApi.delete(accountId);
+      navigate('/accounts', { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete account.');
     }
   }
 
@@ -266,16 +395,110 @@ export function AccountDetailPage() {
               · Your Role: <strong>{account.currentUserRole.name}</strong>
             </p>
           </div>
-          {canClose && account.status !== 'CLOSED' && (
-            <button
-              type="button"
-              className="btn btn-danger btn-sm"
-              onClick={() => void handleDeactivateAccount()}
-            >
-              Close Account
-            </button>
-          )}
+          <div className="action-row">
+            {canManageSettings && account.status !== 'CLOSED' && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setShowEditAccount((prev) => !prev)}
+              >
+                {showEditAccount ? 'Cancel Edit' : 'Edit Settings'}
+              </button>
+            )}
+            {canClose && account.status === 'ACTIVE' && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => void handleDeactivateAccount('SUSPENDED')}
+              >
+                Suspend
+              </button>
+            )}
+            {canClose && account.status !== 'CLOSED' && (
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                onClick={() => void handleDeactivateAccount('CLOSED')}
+              >
+                Close Account
+              </button>
+            )}
+            {canClose && account.postedTransactionCount === 0 && (
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                onClick={() => void handleDeleteAccount()}
+              >
+                Delete Unused
+              </button>
+            )}
+          </div>
         </div>
+
+        {showEditAccount && canManageSettings && account.status !== 'CLOSED' && (
+          <form className="form-stack subcard" onSubmit={handleUpdateAccount}>
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="edit-acct-name">Account name</label>
+                <input
+                  id="edit-acct-name"
+                  type="text"
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="edit-acct-status">Status</label>
+                <select
+                  id="edit-acct-status"
+                  value={editStatus}
+                  onChange={(e) =>
+                    setEditStatus(e.target.value as 'DRAFT' | 'ACTIVE' | 'SUSPENDED')
+                  }
+                >
+                  <option value="DRAFT">Draft</option>
+                  <option value="ACTIVE">Active</option>
+                  <option value="SUSPENDED">Suspended</option>
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="edit-acct-vis">Contribution visibility</label>
+                <select
+                  id="edit-acct-vis"
+                  value={editVisibility}
+                  onChange={(e) => setEditVisibility(e.target.value as ContributionVisibility)}
+                >
+                  <option value="TRANSPARENT">Transparent</option>
+                  <option value="PRIVATE">Private</option>
+                </select>
+              </div>
+            </div>
+            <div className="field">
+              <label htmlFor="edit-acct-purpose">Purpose</label>
+              <input
+                id="edit-acct-purpose"
+                type="text"
+                value={editPurpose}
+                onChange={(e) => setEditPurpose(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="edit-acct-desc">Description</label>
+              <textarea
+                id="edit-acct-desc"
+                rows={2}
+                value={editDescription}
+                onChange={(e) => setEditDescription(e.target.value)}
+              />
+            </div>
+            <div>
+              <button type="submit" className="btn btn-sm" disabled={savingAccount}>
+                {savingAccount ? 'Saving…' : 'Save Account Settings'}
+              </button>
+            </div>
+          </form>
+        )}
 
         <dl className="metrics-grid">
           <div className="metric">
@@ -391,13 +614,34 @@ export function AccountDetailPage() {
               />
             </div>
 
+            {txCategory === 'ADJUSTMENT' && (
+              <div className="field">
+                <label htmlFor="tx-ref-original">Original transaction being adjusted (optional)</label>
+                <select
+                  id="tx-ref-original"
+                  value={txReferenceId}
+                  onChange={(e) => setTxReferenceId(e.target.value)}
+                >
+                  <option value="">None (standalone adjustment)</option>
+                  {transactions
+                    .filter((t) => t.status === 'POSTED' || t.status === 'REVERSED')
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.transactionNumber} — {t.description} ({t.currency}{' '}
+                        {formatMoneyDisplay(t.amount)})
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
+
             <div className="subcard">
               <div className="card-header">
                 <div>
                   <h3 className="card-title">Journal Lines</h3>
                   <p className="card-subtitle">
-                    Debits: {(totalDebitCents / 100).toFixed(2)} · Credits:{' '}
-                    {(totalCreditCents / 100).toFixed(2)} ·{' '}
+                    Debits: {formatMinorUnits(totalDebitUnits)} · Credits:{' '}
+                    {formatMinorUnits(totalCreditUnits)} ·{' '}
                     <strong className={linesBalanced ? 'text-ok' : 'text-warn'}>
                       {linesBalanced ? 'Balanced' : 'Unbalanced'}
                     </strong>
@@ -478,6 +722,34 @@ export function AccountDetailPage() {
                         required
                       />
                     </div>
+                    <div className="field">
+                      <label>Memo (optional)</label>
+                      <input
+                        type="text"
+                        value={line.memo}
+                        onChange={(e) =>
+                          setLines((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, memo: e.target.value } : item,
+                            ),
+                          )
+                        }
+                        placeholder="Line memo"
+                      />
+                    </div>
+                    {lines.length > 2 && (
+                      <div className="field" style={{ justifyContent: 'flex-end' }}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() =>
+                            setLines((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -531,7 +803,7 @@ export function AccountDetailPage() {
                     <td>{tx.category}</td>
                     <td>{tx.description}</td>
                     <td>
-                      {tx.currency} {Number(tx.amount).toFixed(2)}
+                      {tx.currency} {formatMoneyDisplay(tx.amount)}
                     </td>
                     <td>
                       <span className="pill">{tx.status}</span>
@@ -547,6 +819,15 @@ export function AccountDetailPage() {
                         >
                           {selectedTx?.id === tx.id ? 'Hide' : 'Details'}
                         </button>
+                        {canRecord && tx.status === 'DRAFT' && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => void handleSubmitTransaction(tx.id)}
+                          >
+                            Submit
+                          </button>
+                        )}
                         {canManageTx && (tx.status === 'DRAFT' || tx.status === 'SUBMITTED') && (
                           <button
                             type="button"
@@ -581,8 +862,22 @@ export function AccountDetailPage() {
             </h3>
             <p className="card-subtitle">
               Recorded by {selectedTx.recordedBy.fullName}
+              {selectedTx.approvedBy ? ` · Approved/Posted by ${selectedTx.approvedBy.fullName}` : ''}
+              {selectedTx.reversalOf
+                ? ` · Reverses ${selectedTx.reversalOf.transactionNumber}`
+                : ''}
+              {selectedTx.reversedByTransactions && selectedTx.reversedByTransactions.length > 0
+                ? ` · Reversed by ${selectedTx.reversedByTransactions.map((r) => r.transactionNumber).join(', ')}`
+                : ''}
               {selectedTx.reversalReason ? ` · Reversal Reason: ${selectedTx.reversalReason}` : ''}
             </p>
+            {selectedTx.references
+              ?.filter((r) => r.provider === 'ADJUSTMENT_ORIGINAL_TX')
+              .map((r) => (
+                <p key={r.id} className="card-subtitle">
+                  Adjustment linked to original transaction ID: <code>{r.referenceCode}</code>
+                </p>
+              ))}
             {selectedTx.journalEntries.length > 0 ? (
               selectedTx.journalEntries.map((entry) => (
                 <div key={entry.id} style={{ marginTop: '0.75rem' }}>
@@ -597,6 +892,7 @@ export function AccountDetailPage() {
                           <th>Ledger Account</th>
                           <th>Debit</th>
                           <th>Credit</th>
+                          <th>Memo</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -605,8 +901,9 @@ export function AccountDetailPage() {
                             <td>
                               {line.ledgerAccount.code} — {line.ledgerAccount.name}
                             </td>
-                            <td>{Number(line.debitAmount).toFixed(2)}</td>
-                            <td>{Number(line.creditAmount).toFixed(2)}</td>
+                            <td>{formatMoneyDisplay(line.debitAmount)}</td>
+                            <td>{formatMoneyDisplay(line.creditAmount)}</td>
+                            <td>{line.memo ?? '—'}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -732,6 +1029,39 @@ export function AccountDetailPage() {
           </form>
         )}
       </section>
+      {canViewAudit && (
+        <section className="card">
+          <h2 className="card-title">Immutable Audit Trail ({auditLogs.length})</h2>
+          {auditLogs.length === 0 ? (
+            <p className="card-subtitle">No audit records found for this account.</p>
+          ) : (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Timestamp</th>
+                    <th>Action</th>
+                    <th>Actor</th>
+                    <th>Resource</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {auditLogs.map((log) => (
+                    <tr key={log.id}>
+                      <td>{new Date(log.createdAt).toLocaleString()}</td>
+                      <td>
+                        <code>{log.action}</code>
+                      </td>
+                      <td>{log.actor?.fullName ?? 'System'}</td>
+                      <td>{log.resourceType}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }

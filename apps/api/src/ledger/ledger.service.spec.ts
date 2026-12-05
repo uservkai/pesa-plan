@@ -268,4 +268,168 @@ describe('LedgerService', () => {
     expect(summary.totalCredits).toBe('2500.75');
     expect(summary.isBalanced).toBe(true);
   });
+
+  it('submits a draft transaction and posts it atomically', async () => {
+    prisma.financialTransaction.findUnique
+      .mockResolvedValueOnce({
+        id: 'tx-draft',
+        financialAccountId: accountId,
+        status: TransactionStatus.DRAFT,
+      })
+      .mockResolvedValueOnce({
+        id: 'tx-draft',
+        status: TransactionStatus.SUBMITTED,
+      })
+      .mockResolvedValueOnce({
+        id: 'tx-draft',
+        financialAccountId: accountId,
+        transactionNumber: 'TXN-DRAFT',
+        description: 'Draft entry',
+        currency: 'KES',
+        amount: new Prisma.Decimal('500.0000'),
+        status: TransactionStatus.SUBMITTED,
+        references: [
+          {
+            provider: 'PROPOSED_JOURNAL',
+            rawPayload: [
+              { ledgerAccountId: cashId, debitAmount: '500.00', creditAmount: '0' },
+              { ledgerAccountId: incomeId, debitAmount: '0', creditAmount: '500.00' },
+            ],
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        id: 'tx-draft',
+        financialAccountId: accountId,
+        transactionNumber: 'TXN-DRAFT',
+        description: 'Draft entry',
+        currency: 'KES',
+        status: TransactionStatus.SUBMITTED,
+      })
+      .mockResolvedValueOnce({
+        id: 'tx-draft',
+        status: TransactionStatus.POSTED,
+      });
+
+    prisma.ledgerAccount.findMany.mockResolvedValue([{ id: cashId }, { id: incomeId }]);
+    prisma.journalEntry.create.mockResolvedValue({ id: 'je-2', entryNumber: 'JRN-2' });
+
+    const submitted = await service.submitTransaction('tx-draft', 'user-1');
+    expect(submitted?.status).toBe(TransactionStatus.SUBMITTED);
+
+    const posted = await service.postTransaction('tx-draft', 'user-1');
+    expect(posted?.status).toBe(TransactionStatus.POSTED);
+    expect(prisma.$executeRaw).toHaveBeenCalled();
+  });
+
+  it('prevents double posting and double reversal to preserve immutable history', async () => {
+    prisma.financialTransaction.findUnique
+      .mockResolvedValueOnce({
+        id: 'tx-posted',
+        financialAccountId: accountId,
+        amount: new Prisma.Decimal('500.0000'),
+        status: TransactionStatus.POSTED,
+        references: [
+          {
+            provider: 'PROPOSED_JOURNAL',
+            rawPayload: [
+              { ledgerAccountId: cashId, debitAmount: '500.00', creditAmount: '0' },
+              { ledgerAccountId: incomeId, debitAmount: '0', creditAmount: '500.00' },
+            ],
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        id: 'tx-posted',
+        status: TransactionStatus.POSTED,
+      });
+    prisma.ledgerAccount.findMany.mockResolvedValue([{ id: cashId }, { id: incomeId }]);
+
+    await expect(service.postTransaction('tx-posted', 'user-1')).rejects.toThrow(ConflictException);
+
+    prisma.financialTransaction.findUnique
+      .mockResolvedValueOnce({
+        id: 'tx-rev',
+        financialAccountId: accountId,
+        status: TransactionStatus.REVERSED,
+        journalEntries: [],
+      })
+      .mockResolvedValueOnce({
+        id: 'tx-rev',
+        status: TransactionStatus.REVERSED,
+      });
+
+    await expect(
+      service.reverseTransaction('tx-rev', 'user-1', { reason: 'Second attempt' }),
+    ).rejects.toThrow(ConflictException);
+  });
+
+  it('links an adjustment transaction to the original transaction', async () => {
+    const origId = '44444444-4444-4444-8444-444444444444';
+    prisma.ledgerAccount.findMany.mockResolvedValue([{ id: cashId }, { id: incomeId }]);
+    prisma.financialTransaction.findFirst.mockResolvedValue({ id: origId });
+    prisma.financialTransaction.findUnique.mockResolvedValueOnce({
+      id: 'tx-adj',
+      category: TransactionCategory.ADJUSTMENT,
+      status: TransactionStatus.POSTED,
+    });
+    prisma.financialTransaction.create.mockResolvedValue({
+      id: 'tx-adj',
+      transactionNumber: 'TXN-ADJ',
+      description: 'Correction entry',
+    });
+    prisma.journalEntry.create.mockResolvedValue({ id: 'je-adj', entryNumber: 'JRN-ADJ' });
+
+    const adj = await service.createTransaction(accountId, 'user-1', activeCtx, {
+      category: TransactionCategory.ADJUSTMENT,
+      amount: '100.00',
+      description: 'Correction entry',
+      transactionDate: '2026-12-05T10:00:00.000Z',
+      postImmediately: true,
+      referenceTransactionId: origId,
+      lines: [
+        { ledgerAccountId: cashId, debitAmount: '100.00', creditAmount: '0' },
+        { ledgerAccountId: incomeId, debitAmount: '0', creditAmount: '100.00' },
+      ],
+    });
+
+    expect(adj?.category).toBe(TransactionCategory.ADJUSTMENT);
+    expect(prisma.transactionReference.create).toHaveBeenCalledWith({
+      data: {
+        transactionId: 'tx-adj',
+        provider: 'ADJUSTMENT_ORIGINAL_TX',
+        referenceCode: origId,
+      },
+    });
+  });
+
+  it('rejects cross-account ledgerAccountId and mismatched line totals', async () => {
+    prisma.ledgerAccount.findMany.mockResolvedValue([{ id: cashId }]); // missing incomeId
+    await expect(
+      service.createTransaction(accountId, 'user-1', activeCtx, {
+        category: TransactionCategory.CONTRIBUTION,
+        amount: '100.00',
+        description: 'Cross account attempt',
+        transactionDate: '2026-12-05T10:00:00.000Z',
+        lines: [
+          { ledgerAccountId: cashId, debitAmount: '100.00', creditAmount: '0' },
+          { ledgerAccountId: incomeId, debitAmount: '0', creditAmount: '100.00' },
+        ],
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    prisma.ledgerAccount.findMany.mockResolvedValue([{ id: cashId }, { id: incomeId }]);
+    await expect(
+      service.createTransaction(accountId, 'user-1', activeCtx, {
+        category: TransactionCategory.CONTRIBUTION,
+        amount: '200.00',
+        description: 'Amount mismatch',
+        transactionDate: '2026-12-05T10:00:00.000Z',
+        lines: [
+          { ledgerAccountId: cashId, debitAmount: '100.00', creditAmount: '0' },
+          { ledgerAccountId: incomeId, debitAmount: '0', creditAmount: '100.00' },
+        ],
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
 });
