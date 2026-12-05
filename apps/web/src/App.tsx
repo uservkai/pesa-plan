@@ -1,6 +1,13 @@
-import { Route, Routes } from 'react-router-dom';
+import type { ReactNode } from 'react';
+import { Navigate, Route, Routes } from 'react-router-dom';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { AppShell } from './layouts/AppShell';
-import { FoundationStatusPage } from './pages/FoundationStatusPage';
+import { DashboardPage } from './pages/DashboardPage';
+import { GroupDetailPage } from './pages/GroupDetailPage';
+import { GroupsPage } from './pages/GroupsPage';
+import { LoginPage } from './pages/LoginPage';
+import { ProfilePage } from './pages/ProfilePage';
+import { RegisterPage } from './pages/RegisterPage';
 
 interface PlaceholderModuleProps {
   title: string;
@@ -20,63 +27,144 @@ function ModuleRoadmapNotice({ title, phase, description }: PlaceholderModulePro
   );
 }
 
+function ProtectedLayout({ children }: { children: ReactNode }) {
+  const { user, initializing } = useAuth();
+
+  if (initializing) {
+    return (
+      <div className="auth-layout">
+        <p className="status-banner status-loading">Restoring session…</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <Navigate to="/login" replace />;
+  }
+
+  return <AppShell>{children}</AppShell>;
+}
+
+function GuestOnlyRoute({ children }: { children: ReactNode }) {
+  const { user, initializing } = useAuth();
+
+  if (initializing) {
+    return (
+      <div className="auth-layout">
+        <p className="status-banner status-loading">Loading…</p>
+      </div>
+    );
+  }
+
+  if (user) {
+    return <Navigate to="/" replace />;
+  }
+
+  return <>{children}</>;
+}
+
 export function App() {
   return (
-    <AppShell>
+    <AuthProvider>
       <Routes>
-        <Route path="/" element={<FoundationStatusPage />} />
+        <Route
+          path="/login"
+          element={
+            <GuestOnlyRoute>
+              <LoginPage />
+            </GuestOnlyRoute>
+          }
+        />
+        <Route
+          path="/register"
+          element={
+            <GuestOnlyRoute>
+              <RegisterPage />
+            </GuestOnlyRoute>
+          }
+        />
+        <Route
+          path="/"
+          element={
+            <ProtectedLayout>
+              <DashboardPage />
+            </ProtectedLayout>
+          }
+        />
         <Route
           path="/groups"
           element={
-            <ModuleRoadmapNotice
-              title="My Groups"
-              phase="Phase 3"
-              description="Group creation, invitations, membership approvals, and role-scoped group switching will be connected to NestJS endpoints in Phase 3."
-            />
+            <ProtectedLayout>
+              <GroupsPage />
+            </ProtectedLayout>
+          }
+        />
+        <Route
+          path="/groups/:groupId"
+          element={
+            <ProtectedLayout>
+              <GroupDetailPage />
+            </ProtectedLayout>
+          }
+        />
+        <Route
+          path="/profile"
+          element={
+            <ProtectedLayout>
+              <ProfilePage />
+            </ProtectedLayout>
           }
         />
         <Route
           path="/accounts"
           element={
-            <ModuleRoadmapNotice
-              title="Financial Accounts"
-              phase="Phase 4"
-              description="Independent group financial accounts (Fundraising, Share-Based Savings, Savings & Lending, Welfare, Custom) with account-level permissions will be enabled in Phase 4."
-            />
+            <ProtectedLayout>
+              <ModuleRoadmapNotice
+                title="Financial Accounts"
+                phase="Phase 4"
+                description="Independent group financial accounts (Fundraising, Share-Based Savings, Savings & Lending, Welfare, Custom) with account-level permissions will be enabled in Phase 4."
+              />
+            </ProtectedLayout>
           }
         />
         <Route
           path="/transactions"
           element={
-            <ModuleRoadmapNotice
-              title="Transactions & Double-Entry Ledger"
-              phase="Phase 5"
-              description="Immutable double-entry journal posting, approvals, and reversal workflows will be wired in Phase 5."
-            />
+            <ProtectedLayout>
+              <ModuleRoadmapNotice
+                title="Transactions & Double-Entry Ledger"
+                phase="Phase 5"
+                description="Immutable double-entry journal posting, approvals, and reversal workflows will be wired in Phase 5."
+              />
+            </ProtectedLayout>
           }
         />
         <Route
           path="/reconciliation"
           element={
-            <ModuleRoadmapNotice
-              title="External Statement Reconciliation"
-              phase="Phase 8"
-              description="CSV and XLSX statement imports, duplicate detection, and assisted transaction matching will be enabled in Phase 8."
-            />
+            <ProtectedLayout>
+              <ModuleRoadmapNotice
+                title="External Statement Reconciliation"
+                phase="Phase 8"
+                description="CSV and XLSX statement imports, duplicate detection, and assisted transaction matching will be enabled in Phase 8."
+              />
+            </ProtectedLayout>
           }
         />
         <Route
           path="/reports"
           element={
-            <ModuleRoadmapNotice
-              title="Financial Reports & Statements"
-              phase="Phase 9"
-              description="Ledger-derived statements and CSV/PDF exports will be enabled once financial workflows are active."
-            />
+            <ProtectedLayout>
+              <ModuleRoadmapNotice
+                title="Financial Reports & Statements"
+                phase="Phase 9"
+                description="Ledger-derived statements and CSV/PDF exports will be enabled once financial workflows are active."
+              />
+            </ProtectedLayout>
           }
         />
       </Routes>
-    </AppShell>
+    </AuthProvider>
   );
 }
 

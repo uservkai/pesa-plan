@@ -1,5 +1,6 @@
 import { Controller, Get } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
+import { Public } from '../auth/auth.decorators';
 import { HealthService } from './health.service';
 
 export class HealthStatusDto {
@@ -30,6 +31,7 @@ export class HealthStatusDto {
 export class HealthController {
   constructor(private readonly healthService: HealthService) {}
 
+  @Public()
   @Get()
   @ApiOperation({ summary: 'Check API and database readiness status' })
   @ApiOkResponse({ type: HealthStatusDto })

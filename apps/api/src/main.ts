@@ -1,6 +1,7 @@
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
+import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
@@ -12,6 +13,7 @@ async function bootstrap(): Promise<void> {
   const configService = app.get(ConfigService);
 
   app.use(helmet());
+  app.use(cookieParser());
 
   const corsOrigins = configService
     .get<string>('CORS_ORIGINS', 'http://localhost:5173')

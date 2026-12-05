@@ -1,13 +1,15 @@
 import type { ReactNode } from 'react';
 import { NavLink } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
 
 interface AppShellProps {
   children: ReactNode;
 }
 
 const NAV_ITEMS = [
-  { to: '/', label: 'Dashboard', phase: 'Phase 1' },
-  { to: '/groups', label: 'My Groups', phase: 'Phase 3' },
+  { to: '/', label: 'Dashboard', phase: '' },
+  { to: '/groups', label: 'My Groups', phase: '' },
+  { to: '/profile', label: 'My Profile', phase: '' },
   { to: '/accounts', label: 'Financial Accounts', phase: 'Phase 4' },
   { to: '/transactions', label: 'Transactions', phase: 'Phase 5' },
   { to: '/reconciliation', label: 'Reconciliation', phase: 'Phase 8' },
@@ -15,6 +17,8 @@ const NAV_ITEMS = [
 ];
 
 export function AppShell({ children }: AppShellProps) {
+  const { user, groups, activeGroup, switchGroup, logout } = useAuth();
+
   return (
     <div className="app-shell">
       <aside className="sidebar" aria-label="Primary navigation">
@@ -37,7 +41,7 @@ export function AppShell({ children }: AppShellProps) {
               className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
             >
               <span>{item.label}</span>
-              <span className="nav-phase">{item.phase}</span>
+              {item.phase && <span className="nav-phase">{item.phase}</span>}
             </NavLink>
           ))}
         </nav>
@@ -51,13 +55,41 @@ export function AppShell({ children }: AppShellProps) {
       <div className="main-area">
         <header className="topbar">
           <div>
-            <h1 className="topbar-title">Platform Foundation</h1>
+            <h1 className="topbar-title">
+              {activeGroup ? activeGroup.name : 'Pesa-plan Workspace'}
+            </h1>
             <p className="topbar-subtitle">
-              Phase 1 Monorepo, Double-Entry Schema &amp; Service Readiness
+              {activeGroup
+                ? `Active role: ${activeGroup.currentUserRole.name} · ${activeGroup.currency}`
+                : 'Select or create a group to begin'}
             </p>
           </div>
+
           <div className="topbar-meta">
-            <span className="pill">v0.1.0</span>
+            {groups.length > 0 && (
+              <label className="group-switcher">
+                <span className="sr-only">Switch active group</span>
+                <select
+                  aria-label="Switch active group"
+                  value={activeGroup?.id ?? ''}
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      void switchGroup(e.target.value);
+                    }
+                  }}
+                >
+                  {groups.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name} ({g.currentUserRole.name})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {user && <span className="pill">{user.fullName}</span>}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void logout()}>
+              Log Out
+            </button>
           </div>
         </header>
 

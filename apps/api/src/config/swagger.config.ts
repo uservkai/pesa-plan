@@ -18,6 +18,9 @@ export function setupSwagger(app: INestApplication): void {
       'access-token',
     )
     .addTag('Health', 'Service and database readiness endpoints')
+    .addTag('Auth', 'Authentication, session management, and password recovery')
+    .addTag('Users', 'Authenticated user profile, groups, and invitations')
+    .addTag('Groups', 'Group management, memberships, invitations, and role access control')
     .build();
 
   const document = SwaggerModule.createDocument(app, swaggerConfig);
