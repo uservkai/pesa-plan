@@ -10,6 +10,7 @@ import {
   AccountStatus,
   LedgerAccountCategory,
   NormalBalance,
+  PaymentMethod,
   Prisma,
   TransactionCategory,
   TransactionStatus,
@@ -738,6 +739,177 @@ export class LedgerService {
     }
 
     return this.loadTransactionDetails(existing.id);
+  }
+
+  getAssetCodeForPaymentMethod(method?: PaymentMethod | null): string {
+    return method === PaymentMethod.MPESA ? '1100' : '1000';
+  }
+
+  /**
+   * Shared atomic double-entry posting helper for Phase 4 domain workflows
+   * (Fundraising, Expenses, Shares, Savings & Lending, Welfare).
+   * Must be invoked inside an active Prisma $transaction client.
+   */
+  async postAutomatedTransactionInTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      financialAccountId: string;
+      groupId: string;
+      currency: string;
+      actorUserId: string;
+      category: TransactionCategory;
+      amount: Decimal;
+      description: string;
+      transactionDate: Date;
+      paymentMethod?: PaymentMethod | null;
+      externalReference?: string | null;
+      idempotencyKey?: string | null;
+      lines: Array<{
+        ledgerCode: string;
+        debitAmount: Decimal;
+        creditAmount: Decimal;
+        memo?: string;
+      }>;
+      referenceTag?: {
+        provider: string;
+        referenceCode: string;
+        rawPayload?: Prisma.InputJsonValue;
+      };
+    },
+  ) {
+    const {
+      financialAccountId,
+      groupId,
+      currency,
+      actorUserId,
+      category,
+      amount,
+      description,
+      transactionDate,
+      paymentMethod,
+      externalReference,
+      lines,
+      referenceTag,
+    } = params;
+
+    if (!amount.isFinite() || !amount.greaterThan(0)) {
+      throw new BadRequestException('Transaction amount must be greater than zero.');
+    }
+    if (!lines || lines.length < 2) {
+      throw new BadRequestException('Double-entry journal requires at least two lines.');
+    }
+
+    const totalDebits = sumMoney(lines.map((l) => l.debitAmount));
+    const totalCredits = sumMoney(lines.map((l) => l.creditAmount));
+    if (!totalDebits.equals(totalCredits) || !totalDebits.equals(amount)) {
+      throw new BadRequestException(
+        `Unbalanced automated journal entry: debits (${formatMoneyString(totalDebits)}), credits (${formatMoneyString(totalCredits)}), amount (${formatMoneyString(amount)}).`,
+      );
+    }
+
+    await tx.$executeRaw`SELECT id FROM "FinancialAccount" WHERE id = ${financialAccountId}::uuid FOR UPDATE`;
+
+    const idempotencyKey = params.idempotencyKey?.trim() || null;
+    if (idempotencyKey) {
+      const duplicate = await tx.financialTransaction.findUnique({
+        where: {
+          financialAccountId_idempotencyKey: {
+            financialAccountId,
+            idempotencyKey,
+          },
+        },
+      });
+      if (duplicate) {
+        throw new ConflictException(
+          `Duplicate transaction prevented (idempotencyKey "${idempotencyKey}" already used).`,
+        );
+      }
+    }
+
+    const codes = Array.from(new Set(lines.map((l) => l.ledgerCode)));
+    const ledgerAccounts = await tx.ledgerAccount.findMany({
+      where: { financialAccountId, code: { in: codes } },
+      select: { id: true, code: true },
+    });
+    const codeToId = new Map(ledgerAccounts.map((a) => [a.code, a.id]));
+    for (const code of codes) {
+      if (!codeToId.has(code)) {
+        throw new BadRequestException(`Ledger account code "${code}" is missing on this account.`);
+      }
+    }
+
+    const now = new Date();
+    const txNumber = this.generateCode('TXN');
+    const createdTx = await tx.financialTransaction.create({
+      data: {
+        financialAccountId,
+        transactionNumber: txNumber,
+        category,
+        status: TransactionStatus.POSTED,
+        amount: new Prisma.Decimal(amount.toFixed(4)),
+        currency,
+        paymentMethod: paymentMethod ?? null,
+        externalReference: externalReference?.trim() || null,
+        description: description.trim(),
+        transactionDate,
+        recordedById: actorUserId,
+        approvedById: actorUserId,
+        postedAt: now,
+        idempotencyKey,
+      },
+    });
+
+    if (referenceTag) {
+      await tx.transactionReference.create({
+        data: {
+          transactionId: createdTx.id,
+          provider: referenceTag.provider,
+          referenceCode: referenceTag.referenceCode,
+          rawPayload: referenceTag.rawPayload,
+        },
+      });
+    }
+
+    const entry = await tx.journalEntry.create({
+      data: {
+        financialAccountId,
+        transactionId: createdTx.id,
+        entryNumber: this.generateCode('JRN'),
+        description: description.trim(),
+        postedAt: now,
+        postedById: actorUserId,
+        isReversal: false,
+        lines: {
+          create: lines.map((line) => ({
+            ledgerAccountId: codeToId.get(line.ledgerCode)!,
+            debitAmount: new Prisma.Decimal(line.debitAmount.toFixed(4)),
+            creditAmount: new Prisma.Decimal(line.creditAmount.toFixed(4)),
+            currency,
+            memo: line.memo?.trim() || null,
+          })),
+        },
+      },
+    });
+
+    await this.auditService.log(
+      {
+        actorUserId,
+        groupId,
+        financialAccountId,
+        action: 'TRANSACTION_POSTED',
+        resourceType: 'FinancialTransaction',
+        resourceId: createdTx.id,
+        newValues: {
+          transactionNumber: createdTx.transactionNumber,
+          category,
+          amount: formatMoneyString(amount),
+          entryNumber: entry.entryNumber,
+        },
+      },
+      tx,
+    );
+
+    return createdTx;
   }
 
   private async loadTransactionDetails(

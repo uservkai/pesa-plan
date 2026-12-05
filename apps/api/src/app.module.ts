@@ -7,12 +7,17 @@ import { AuditModule } from './audit/audit.module';
 import { AuthModule } from './auth/auth.module';
 import { JwtAuthGuard } from './auth/jwt-auth.guard';
 import configuration from './config/configuration';
+import { ExpensesModule } from './expenses/expenses.module';
+import { FundraisingModule } from './fundraising/fundraising.module';
 import { GroupsModule } from './groups/groups.module';
 import { HealthModule } from './health/health.module';
 import { LedgerModule } from './ledger/ledger.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { RbacModule } from './rbac/rbac.module';
+import { SavingsLendingModule } from './savings-lending/savings-lending.module';
+import { SharesModule } from './shares/shares.module';
 import { UsersModule } from './users/users.module';
+import { WelfareModule } from './welfare/welfare.module';
 
 @Module({
   imports: [
@@ -35,6 +40,11 @@ import { UsersModule } from './users/users.module';
     GroupsModule,
     AccountsModule,
     LedgerModule,
+    FundraisingModule,
+    ExpensesModule,
+    SharesModule,
+    SavingsLendingModule,
+    WelfareModule,
     HealthModule,
   ],
   providers: [

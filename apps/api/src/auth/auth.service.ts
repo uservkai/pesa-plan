@@ -52,7 +52,7 @@ export class AuthService {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     private readonly auditService: AuditService,
-  ) {}
+  ) { }
 
   async register(dto: RegisterDto, meta: RequestMeta): Promise<AuthSessionResult> {
     const email = dto.email.trim().toLowerCase();
@@ -75,42 +75,48 @@ export class AuthService {
     const refreshTokenHash = this.hashToken(rawRefreshToken);
     const refreshExpiresAt = this.computeRefreshExpiry();
 
-    const { user, session } = await this.prisma.$transaction(async (tx) => {
-      const createdUser = await tx.user.create({
-        data: {
-          email,
-          phone,
-          fullName: dto.fullName.trim(),
-          passwordHash,
-          timezone: dto.timezone?.trim() || this.configService.get<string>('timezone', 'Africa/Nairobi'),
-          lastLoginAt: new Date(),
+    // Create the user and session atomically using a nested Prisma create.
+    const createdUser = await this.prisma.user.create({
+      data: {
+        email,
+        phone,
+        fullName: dto.fullName.trim(),
+        passwordHash,
+        timezone:
+          dto.timezone?.trim() ||
+          this.configService.get<string>('timezone', 'Africa/Nairobi'),
+        lastLoginAt: new Date(),
+        sessions: {
+          create: {
+            refreshTokenHash,
+            ipAddress: meta.ipAddress ?? null,
+            userAgent: meta.userAgent?.slice(0, 512) ?? null,
+            expiresAt: refreshExpiresAt,
+          },
         },
-      });
+      },
+      include: {
+        sessions: true,
+      },
+    });
 
-      const createdSession = await tx.userSession.create({
-        data: {
-          userId: createdUser.id,
-          refreshTokenHash,
-          ipAddress: meta.ipAddress ?? null,
-          userAgent: meta.userAgent?.slice(0, 512) ?? null,
-          expiresAt: refreshExpiresAt,
-        },
-      });
+    const session = createdUser.sessions[0];
 
-      await this.auditService.log(
-        {
-          actorUserId: createdUser.id,
-          action: 'USER_REGISTERED',
-          resourceType: 'User',
-          resourceId: createdUser.id,
-          newValues: { email: createdUser.email, fullName: createdUser.fullName },
-          ipAddress: meta.ipAddress,
-          userAgent: meta.userAgent,
-        },
-        tx,
-      );
+    if (!session) {
+      throw new Error('Registration session was not created.');
+    }
 
-      return { user: createdUser, session: createdSession };
+    const user = createdUser;
+
+    // Audit after successful user and session creation.
+    await this.auditService.log({
+      actorUserId: user.id,
+      action: 'USER_REGISTERED',
+      resourceType: 'User',
+      resourceId: user.id,
+      newValues: { email: user.email, fullName: user.fullName },
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
     });
 
     const accessToken = await this.signAccessToken(user.id, user.email, session.id);
@@ -210,7 +216,6 @@ export class AuthService {
       throw new UnauthorizedException('Invalid refresh token.');
     }
 
-    // Reuse detection: if a previously rotated/revoked token is replayed, revoke all user sessions
     if (existingSession.revokedAt !== null) {
       await this.prisma.$transaction(async (tx) => {
         await tx.userSession.updateMany({
@@ -426,7 +431,6 @@ export class AuthService {
         data: { passwordHash: newHash },
       });
 
-      // Revoke all other active sessions on password change
       await tx.userSession.updateMany({
         where: {
           userId,
@@ -457,7 +461,7 @@ export class AuthService {
     if (user && user.deletedAt === null && user.status === UserStatus.ACTIVE) {
       const rawToken = this.generateOpaqueToken();
       const tokenHash = this.hashToken(rawToken);
-      const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
+      const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
 
       await this.prisma.$transaction(async (tx) => {
         await tx.passwordResetToken.create({
@@ -529,7 +533,9 @@ export class AuthService {
       );
     });
 
-    return { message: 'Password has been reset successfully. Please log in with your new password.' };
+    return {
+      message: 'Password has been reset successfully. Please log in with your new password.',
+    };
   }
 
   private async signAccessToken(userId: string, email: string, sessionId: string): Promise<string> {

@@ -69,21 +69,25 @@ describe('AuthService', () => {
 
   it('registers a user with hashed password and hashed refresh token', async () => {
     prisma.user.findUnique.mockResolvedValue(null);
-    prisma.user.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
-      id: 'user-1',
-      email: data.email,
-      phone: data.phone,
-      fullName: data.fullName,
-      passwordHash: data.passwordHash,
-      status: UserStatus.ACTIVE,
-      timezone: data.timezone,
-      lastLoginAt: data.lastLoginAt,
-      createdAt: new Date(),
-    }));
-    prisma.userSession.create.mockImplementation(
-      async ({ data }: { data: Record<string, unknown> }) => ({
-        id: 'session-1',
-        ...data,
+
+    prisma.user.create.mockImplementation(
+      async ({ data }: { data: Record<string, any> }) => ({
+        id: 'user-1',
+        email: data.email,
+        phone: data.phone,
+        fullName: data.fullName,
+        passwordHash: data.passwordHash,
+        status: UserStatus.ACTIVE,
+        timezone: data.timezone,
+        lastLoginAt: data.lastLoginAt,
+        createdAt: new Date(),
+        sessions: [
+          {
+            id: 'session-1',
+            userId: 'user-1',
+            ...data.sessions.create,
+          },
+        ],
       }),
     );
 
@@ -99,14 +103,33 @@ describe('AuthService', () => {
     expect(result.user.email).toBe('amina@example.com');
     expect((result.user as unknown as Record<string, unknown>).passwordHash).toBeUndefined();
     expect(result.accessToken).toBe('signed.jwt.access.token');
+    expect(result.sessionId).toBe('session-1');
 
-    const createdUserArg = prisma.user.create.mock.calls[0][0].data;
-    expect(createdUserArg.passwordHash).not.toBe('StrongPassword123!');
-    expect(await bcrypt.compare('StrongPassword123!', createdUserArg.passwordHash)).toBe(true);
+    const createdUserArg = prisma.user.create.mock.calls[0][0];
 
-    const createdSessionArg = prisma.userSession.create.mock.calls[0][0].data;
-    expect(createdSessionArg.refreshTokenHash).not.toBe(result.refreshToken);
-    expect(createdSessionArg.refreshTokenHash).toHaveLength(64);
+    expect(createdUserArg.include).toEqual({ sessions: true });
+
+    const createdUserData = createdUserArg.data;
+
+    expect(createdUserData.passwordHash).not.toBe('StrongPassword123!');
+    expect(
+      await bcrypt.compare('StrongPassword123!', createdUserData.passwordHash),
+    ).toBe(true);
+
+    const createdSessionData = createdUserData.sessions.create;
+
+    expect(createdSessionData.refreshTokenHash).not.toBe(result.refreshToken);
+    expect(createdSessionData.refreshTokenHash).toHaveLength(64);
+    expect(createdSessionData.ipAddress).toBe('127.0.0.1');
+
+    expect(auditService.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorUserId: 'user-1',
+        action: 'USER_REGISTERED',
+      }),
+    );
+
+    expect(prisma.userSession.create).not.toHaveBeenCalled();
   });
 
   it('logs in with valid credentials and rejects invalid password', async () => {
@@ -173,7 +196,6 @@ describe('AuthService', () => {
       expect.objectContaining({ where: { id: 'session-1' } }),
     );
 
-    // Simulate reuse of already-revoked token
     prisma.userSession.findUnique.mockResolvedValueOnce({
       id: 'session-1',
       userId: 'user-1',

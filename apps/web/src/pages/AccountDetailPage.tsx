@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { ExpensesPanel } from '../components/products/ExpensesPanel';
+import { FundraisingPanel } from '../components/products/FundraisingPanel';
+import { SavingsLendingPanel } from '../components/products/SavingsLendingPanel';
+import { SharesPanel } from '../components/products/SharesPanel';
+import { WelfarePanel } from '../components/products/WelfarePanel';
 import { accountsApi, groupsApi, ledgerApi } from '../services/apiClient';
 import type {
   AccountLedgerSummary,
@@ -527,6 +532,49 @@ export function AccountDetailPage() {
           </div>
         </dl>
       </section>
+
+      {account.accountType === 'FUNDRAISING' && (
+        <FundraisingPanel
+          accountId={account.id}
+          currency={account.currency}
+          permissions={account.permissions}
+          onLedgerUpdated={loadAll}
+        />
+      )}
+
+      {account.accountType === 'SHARE_SAVINGS' && (
+        <SharesPanel
+          accountId={account.id}
+          currency={account.currency}
+          permissions={account.permissions}
+          onLedgerUpdated={loadAll}
+        />
+      )}
+
+      {account.accountType === 'SAVINGS_LENDING' && (
+        <SavingsLendingPanel
+          accountId={account.id}
+          currency={account.currency}
+          permissions={account.permissions}
+          onLedgerUpdated={loadAll}
+        />
+      )}
+
+      {account.accountType === 'WELFARE_EMERGENCY' && (
+        <WelfarePanel
+          accountId={account.id}
+          currency={account.currency}
+          permissions={account.permissions}
+          onLedgerUpdated={loadAll}
+        />
+      )}
+
+      <ExpensesPanel
+        accountId={account.id}
+        currency={account.currency}
+        permissions={account.permissions}
+        onLedgerUpdated={loadAll}
+      />
 
       {canRecord && account.status === 'ACTIVE' && (
         <section className="card">

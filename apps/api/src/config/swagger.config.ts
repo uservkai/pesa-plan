@@ -23,6 +23,11 @@ export function setupSwagger(app: INestApplication): void {
     .addTag('Groups', 'Group management, memberships, invitations, and role access control')
     .addTag('Financial Accounts', 'Group financial accounts, configuration, and account-level RBAC')
     .addTag('Ledger & Transactions', 'Double-entry chart of accounts, journal posting, and reversals')
+    .addTag('Fundraising & Harambee', 'Campaign targets, pledges, contributions, and progress tracking')
+    .addTag('Expenses & Disbursements', 'Expense requests, configurable approvals, and ledger payouts')
+    .addTag('Share-Based Savings', 'Share configuration, purchases, redemptions, and surplus distributions')
+    .addTag('Savings & Lending', 'Member savings, loan applications, interest assessment, and repayments')
+    .addTag('Welfare & Emergency Funds', 'Welfare contributions, eligibility rules, assistance requests, and payouts')
     .build();
 
   const document = SwaggerModule.createDocument(app, swaggerConfig);

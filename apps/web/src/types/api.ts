@@ -222,6 +222,260 @@ export interface AuditLogItem {
   actor: { id: string; fullName: string; email: string } | null;
 }
 
+export interface FundraisingSummary {
+  financialAccountId: string;
+  name: string;
+  description: string | null;
+  currency: string;
+  contributionVisibility: ContributionVisibility;
+  campaign: {
+    id: string;
+    targetAmount: string;
+    startDate: string;
+    endDate: string | null;
+  } | null;
+  targetAmount: string;
+  totalPledged: string;
+  totalReceived: string;
+  outstandingPledges: string;
+  totalApprovedExpenses: string;
+  totalPaidExpenses: string;
+  remainingRecordedBalance: string;
+  completionPercentage: string;
+  myTotalPledged: string;
+  myTotalContributed: string;
+  canViewIndividualContributions: boolean;
+}
+
+export interface PledgeItem {
+  id: string;
+  memberUserId: string | null;
+  pledgerName: string;
+  pledgerContact: string | null;
+  amount: string;
+  fulfilledAmount: string;
+  currency: string;
+  description: string | null;
+  pledgeDate: string;
+  expectedDate: string | null;
+  status: 'PENDING' | 'PARTIALLY_FULFILLED' | 'FULFILLED' | 'CANCELLED';
+}
+
+export interface ContributionItem {
+  id: string;
+  pledgeId: string | null;
+  contributorUserId: string | null;
+  contributorType: string;
+  contributorName: string | null;
+  amount: string;
+  currency: string;
+  paymentMethod: string;
+  paymentReference: string | null;
+  transactionDate: string;
+  verificationStatus: string;
+  notes: string | null;
+  transaction: { id: string; transactionNumber: string; status: string } | null;
+}
+
+export interface ExpenseApprovalRule {
+  requiredApprovals: number;
+  allowSelfApproval: boolean;
+}
+
+export interface ExpenseItem {
+  id: string;
+  title: string;
+  description: string;
+  category: string;
+  payee: string;
+  amount: string;
+  currency: string;
+  paymentMethod: string | null;
+  paymentReference: string | null;
+  paidAt: string | null;
+  status: string;
+  submittedBy: { id: string; fullName: string; email: string };
+  paidBy: { id: string; fullName: string; email: string } | null;
+  paymentTransaction: { id: string; transactionNumber: string; status: string } | null;
+  approvalRequest: {
+    id: string;
+    requiredApprovals: number;
+    status: string;
+    decisions: Array<{
+      id: string;
+      decision: 'APPROVED' | 'REJECTED';
+      comment: string | null;
+      decidedAt: string;
+      decidedBy: { id: string; fullName: string };
+    }>;
+  } | null;
+}
+
+export interface ShareSummary {
+  financialAccountId: string;
+  currency: string;
+  configuration: {
+    id: string;
+    shareValue: string;
+    minShares: number;
+    maxShares: number | null;
+    contributionFrequency: string;
+    allowTransfer: boolean;
+    allowRedemption: boolean;
+    distributionMethod: string;
+  } | null;
+  totalShares: string;
+  totalShareValue: string;
+  recordedBalance: string;
+  myShares: string;
+  myShareValue: string;
+  shareholdings: Array<{
+    id: string;
+    userId: string;
+    totalShares: string;
+    totalValue: string;
+    user: { id: string; fullName: string; email: string };
+  }>;
+}
+
+export interface ShareTransactionItem {
+  id: string;
+  type: string;
+  shares: string;
+  sharePrice: string;
+  totalAmount: string;
+  reason: string | null;
+  createdAt: string;
+  user: { id: string; fullName: string; email: string };
+  transaction: { id: string; transactionNumber: string; status: string } | null;
+}
+
+export interface DistributionItem {
+  id: string;
+  totalIncome: string;
+  totalExpenses: string;
+  distributableSurplus: string;
+  distributedAmount: string;
+  allocationMethod: string;
+  status: string;
+  createdAt: string;
+  allocations: Array<{
+    id: string;
+    userId: string;
+    eligibleShares: string;
+    amount: string;
+    user: { id: string; fullName: string; email: string };
+  }>;
+}
+
+export interface SavingsSummary {
+  financialAccountId: string;
+  currency: string;
+  withdrawalRules?: {
+    allowWithdrawals: boolean;
+    minRemainingBalance: string;
+  };
+  totalSavingsBalance: string;
+  mySavingsBalance: string;
+  memberBalances: Array<{
+    userId: string;
+    fullName: string;
+    email: string;
+    balance: string;
+  }>;
+  records: Array<{
+    id: string;
+    type: 'DEPOSIT' | 'WITHDRAWAL';
+    amount: string;
+    createdAt: string;
+    user: { id: string; fullName: string; email: string };
+    transaction: { id: string; transactionNumber: string; status: string; transactionDate: string };
+  }>;
+}
+
+export interface LoanConfigurationItem {
+  id: string;
+  monthlyInterestRate: string;
+  interestMethod: 'DECLINING_PRINCIPAL_SIMPLE' | 'FLAT_RATE';
+  repaymentAllocation: 'INTEREST_FIRST' | 'PRINCIPAL_FIRST';
+  allowPartialRepayment: boolean;
+  roundingDecimals: number;
+}
+
+export interface LoanApplicationItem {
+  id: string;
+  applicantUserId: string;
+  requestedAmount: string;
+  purpose: string;
+  repaymentMonths: number;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
+  reviewNotes: string | null;
+  appliedAt: string;
+  applicant: { id: string; fullName: string; email: string };
+  loan: { id: string; status: string; disbursedAt: string | null } | null;
+}
+
+export interface LoanItem {
+  id: string;
+  borrowerUserId: string;
+  principalAmount: string;
+  interestRate: string;
+  interestMethod: string;
+  repaymentAllocation: string;
+  outstandingPrincipal: string;
+  outstandingInterest: string;
+  status: string;
+  disbursedAt: string | null;
+  dueDate: string | null;
+  borrower: { id: string; fullName: string; email: string };
+  application: { id: string; purpose: string; repaymentMonths: number };
+  schedules: Array<{
+    id: string;
+    installmentNumber: number;
+    dueDate: string;
+    expectedPrincipal: string;
+    expectedInterest: string;
+    paidPrincipal: string;
+    paidInterest: string;
+    status: string;
+  }>;
+  repayments: Array<{
+    id: string;
+    totalAmount: string;
+    allocatedToInterest: string;
+    allocatedToPrincipal: string;
+    repaidAt: string;
+  }>;
+}
+
+export interface WelfareSummary {
+  financialAccountId: string;
+  currency: string;
+  rules: {
+    minContributionTotal: string;
+    maxAssistanceAmount: string | null;
+    waitingPeriodDays: number;
+    allowSelfApproval: boolean;
+  };
+  totalContributed: string;
+  myContributed: string;
+  totalApproved: string;
+  totalDisbursed: string;
+  recordedBalance: string;
+  requests: Array<{
+    id: string;
+    beneficiaryUserId: string;
+    title: string;
+    description: string;
+    requestedAmount: string;
+    approvedAmount: string | null;
+    status: string;
+    createdAt: string;
+    beneficiary: { id: string; fullName: string; email: string };
+    expense: { id: string; status: string; paymentReference: string | null } | null;
+  }>;
+}
+
 export interface AccountMemberItem {
   id: string;
   financialAccountId: string;

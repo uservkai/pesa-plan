@@ -132,9 +132,44 @@ describe('Phase 3 Financial Accounts & Ledger UI', () => {
         url.endsWith('/accounts/acct-1/transactions') ||
         url.endsWith('/accounts/acct-1/members') ||
         url.endsWith('/accounts/acct-1/roles') ||
-        url.endsWith('/accounts/acct-1/audit-logs')
+        url.endsWith('/accounts/acct-1/audit-logs') ||
+        url.endsWith('/accounts/acct-1/pledges') ||
+        url.endsWith('/accounts/acct-1/contributions') ||
+        url.endsWith('/accounts/acct-1/expenses')
       ) {
         return { ok: true, status: 200, json: async () => [] } as Response;
+      }
+      if (url.endsWith('/accounts/acct-1/fundraising')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            financialAccountId: 'acct-1',
+            name: 'Welfare Harambee',
+            description: 'Medical support',
+            currency: 'KES',
+            contributionVisibility: 'TRANSPARENT',
+            campaign: null,
+            targetAmount: '0.00',
+            totalPledged: '0.00',
+            totalReceived: '0.00',
+            outstandingPledges: '0.00',
+            totalApprovedExpenses: '0.00',
+            totalPaidExpenses: '0.00',
+            remainingRecordedBalance: '1500.00',
+            completionPercentage: '0.00',
+            myTotalPledged: '0.00',
+            myTotalContributed: '0.00',
+            canViewIndividualContributions: true,
+          }),
+        } as Response;
+      }
+      if (url.endsWith('/accounts/acct-1/expenses/approval-rule')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ requiredApprovals: 1, allowSelfApproval: false }),
+        } as Response;
       }
       return { ok: false, status: 404, json: async () => ({ error: 'Not found' }) } as Response;
     });

@@ -5,18 +5,31 @@ import type {
   AccountType,
   AuditLogItem,
   AuthResponse,
+  ContributionItem,
   ContributionVisibility,
+  DistributionItem,
+  ExpenseApprovalRule,
+  ExpenseItem,
   FinancialAccountDetail,
   FinancialAccountSummary,
   FinancialTransactionItem,
+  FundraisingSummary,
   GroupInvitation,
   GroupMember,
   GroupSummary,
   LedgerAccountItem,
+  LoanApplicationItem,
+  LoanConfigurationItem,
+  LoanItem,
   MembershipRequestItem,
+  PledgeItem,
   RoleSummary,
+  SavingsSummary,
+  ShareSummary,
+  ShareTransactionItem,
   UserProfile,
   UserSessionInfo,
+  WelfareSummary,
 } from '../types/api';
 
 export interface HealthResponse {
@@ -474,6 +487,392 @@ export const ledgerApi = {
     return apiRequest<FinancialTransactionItem>(`/transactions/${transactionId}/reverse`, {
       method: 'POST',
       body: JSON.stringify({ reason }),
+    });
+  },
+};
+
+export const fundraisingApi = {
+  getSummary(accountId: string): Promise<FundraisingSummary> {
+    return apiRequest<FundraisingSummary>(`/accounts/${accountId}/fundraising`, { method: 'GET' });
+  },
+  upsertCampaign(
+    accountId: string,
+    payload: {
+      name?: string;
+      description?: string;
+      targetAmount: string;
+      startDate: string;
+      endDate?: string | null;
+    },
+  ): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/fundraising/campaign`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+  listPledges(accountId: string): Promise<PledgeItem[]> {
+    return apiRequest<PledgeItem[]>(`/accounts/${accountId}/pledges`, { method: 'GET' });
+  },
+  createPledge(
+    accountId: string,
+    payload: {
+      pledgerName?: string;
+      pledgerContact?: string;
+      amount: string;
+      description?: string;
+      expectedDate?: string;
+    },
+  ): Promise<PledgeItem> {
+    return apiRequest<PledgeItem>(`/accounts/${accountId}/pledges`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  cancelPledge(accountId: string, pledgeId: string): Promise<PledgeItem> {
+    return apiRequest<PledgeItem>(`/accounts/${accountId}/pledges/${pledgeId}/cancel`, {
+      method: 'PATCH',
+    });
+  },
+  listContributions(accountId: string): Promise<ContributionItem[]> {
+    return apiRequest<ContributionItem[]>(`/accounts/${accountId}/contributions`, {
+      method: 'GET',
+    });
+  },
+  recordContribution(
+    accountId: string,
+    payload: {
+      pledgeId?: string;
+      contributorType?: string;
+      contributorName?: string;
+      amount: string;
+      paymentMethod: string;
+      paymentReference?: string;
+      transactionDate: string;
+      notes?: string;
+    },
+  ): Promise<ContributionItem> {
+    return apiRequest<ContributionItem>(`/accounts/${accountId}/contributions`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  reverseContribution(accountId: string, contributionId: string, reason: string): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/contributions/${contributionId}/reverse`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  },
+};
+
+export const expensesApi = {
+  getApprovalRule(accountId: string): Promise<ExpenseApprovalRule> {
+    return apiRequest<ExpenseApprovalRule>(`/accounts/${accountId}/expenses/approval-rule`, {
+      method: 'GET',
+    });
+  },
+  upsertApprovalRule(
+    accountId: string,
+    payload: { requiredApprovals: number; allowSelfApproval: boolean },
+  ): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/expenses/approval-rule`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+  list(accountId: string): Promise<ExpenseItem[]> {
+    return apiRequest<ExpenseItem[]>(`/accounts/${accountId}/expenses`, { method: 'GET' });
+  },
+  create(
+    accountId: string,
+    payload: {
+      title: string;
+      description: string;
+      category: string;
+      payee: string;
+      amount: string;
+      requestedPaymentDate?: string;
+    },
+  ): Promise<ExpenseItem> {
+    return apiRequest<ExpenseItem>(`/accounts/${accountId}/expenses`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  decide(
+    accountId: string,
+    expenseId: string,
+    payload: { decision: 'APPROVED' | 'REJECTED'; comment?: string },
+  ): Promise<ExpenseItem> {
+    return apiRequest<ExpenseItem>(`/accounts/${accountId}/expenses/${expenseId}/decide`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  pay(
+    accountId: string,
+    expenseId: string,
+    payload: { paymentMethod: string; paymentReference: string },
+  ): Promise<ExpenseItem> {
+    return apiRequest<ExpenseItem>(`/accounts/${accountId}/expenses/${expenseId}/pay`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+};
+
+export const sharesApi = {
+  getSummary(accountId: string): Promise<ShareSummary> {
+    return apiRequest<ShareSummary>(`/accounts/${accountId}/shares/summary`, { method: 'GET' });
+  },
+  upsertConfiguration(
+    accountId: string,
+    payload: {
+      shareValue: string;
+      minShares?: number;
+      maxShares?: number | null;
+      allowTransfer?: boolean;
+      allowRedemption?: boolean;
+    },
+  ): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/shares/configuration`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+  listTransactions(accountId: string): Promise<ShareTransactionItem[]> {
+    return apiRequest<ShareTransactionItem[]>(`/accounts/${accountId}/shares/transactions`, {
+      method: 'GET',
+    });
+  },
+  purchase(
+    accountId: string,
+    payload: {
+      userId?: string;
+      shares: string;
+      paymentMethod: string;
+      paymentReference?: string;
+      reason?: string;
+    },
+  ): Promise<ShareTransactionItem> {
+    return apiRequest<ShareTransactionItem>(`/accounts/${accountId}/shares/purchase`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  redeem(
+    accountId: string,
+    payload: {
+      userId?: string;
+      shares: string;
+      paymentMethod: string;
+      paymentReference?: string;
+      reason: string;
+    },
+  ): Promise<ShareTransactionItem> {
+    return apiRequest<ShareTransactionItem>(`/accounts/${accountId}/shares/redeem`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  transfer(
+    accountId: string,
+    payload: {
+      fromUserId?: string;
+      toUserId: string;
+      shares: string;
+      reason: string;
+    },
+  ): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/shares/transfer`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  listDistributions(accountId: string): Promise<DistributionItem[]> {
+    return apiRequest<DistributionItem[]>(`/accounts/${accountId}/shares/distributions`, {
+      method: 'GET',
+    });
+  },
+  createDistribution(
+    accountId: string,
+    payload: { totalIncome: string; totalExpenses: string; distributedAmount: string },
+  ): Promise<DistributionItem> {
+    return apiRequest<DistributionItem>(`/accounts/${accountId}/shares/distributions`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  approveDistribution(
+    accountId: string,
+    distributionId: string,
+    payload: { paymentMethod: string; paymentReference?: string },
+  ): Promise<DistributionItem> {
+    return apiRequest<DistributionItem>(
+      `/accounts/${accountId}/shares/distributions/${distributionId}/approve`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    );
+  },
+};
+
+export const savingsLendingApi = {
+  getSavings(accountId: string): Promise<SavingsSummary> {
+    return apiRequest<SavingsSummary>(`/accounts/${accountId}/savings`, { method: 'GET' });
+  },
+  upsertSavingsConfig(
+    accountId: string,
+    payload: { allowWithdrawals?: boolean; minRemainingBalance?: string },
+  ): Promise<{ allowWithdrawals: boolean; minRemainingBalance: string }> {
+    return apiRequest(`/accounts/${accountId}/savings/configuration`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+  depositSavings(
+    accountId: string,
+    payload: { userId?: string; amount: string; paymentMethod: string; paymentReference?: string },
+  ): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/savings/deposits`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  withdrawSavings(
+    accountId: string,
+    payload: { userId?: string; amount: string; paymentMethod: string; paymentReference?: string },
+  ): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/savings/withdrawals`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  getLoanConfig(accountId: string): Promise<LoanConfigurationItem | null> {
+    return apiRequest<LoanConfigurationItem | null>(`/accounts/${accountId}/loans/configuration`, {
+      method: 'GET',
+    });
+  },
+  upsertLoanConfig(
+    accountId: string,
+    payload: {
+      monthlyInterestRate: string;
+      interestMethod?: string;
+      repaymentAllocation?: string;
+      allowPartialRepayment?: boolean;
+    },
+  ): Promise<LoanConfigurationItem> {
+    return apiRequest<LoanConfigurationItem>(`/accounts/${accountId}/loans/configuration`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+  listApplications(accountId: string): Promise<LoanApplicationItem[]> {
+    return apiRequest<LoanApplicationItem[]>(`/accounts/${accountId}/loans/applications`, {
+      method: 'GET',
+    });
+  },
+  createApplication(
+    accountId: string,
+    payload: { requestedAmount: string; purpose: string; repaymentMonths: number },
+  ): Promise<LoanApplicationItem> {
+    return apiRequest<LoanApplicationItem>(`/accounts/${accountId}/loans/applications`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  reviewApplication(
+    accountId: string,
+    applicationId: string,
+    payload: { decision: 'APPROVED' | 'REJECTED'; reviewNotes?: string },
+  ): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/loans/applications/${applicationId}/review`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  listLoans(accountId: string): Promise<LoanItem[]> {
+    return apiRequest<LoanItem[]>(`/accounts/${accountId}/loans`, { method: 'GET' });
+  },
+  disburseLoan(
+    accountId: string,
+    loanId: string,
+    payload: { paymentMethod: string; paymentReference?: string },
+  ): Promise<LoanItem> {
+    return apiRequest<LoanItem>(`/accounts/${accountId}/loans/${loanId}/disburse`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  assessInterest(accountId: string, loanId: string): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/loans/${loanId}/assess-interest`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+  recordRepayment(
+    accountId: string,
+    loanId: string,
+    payload: { amount: string; paymentMethod: string; paymentReference?: string },
+  ): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/loans/${loanId}/repayments`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+};
+
+export const welfareApi = {
+  getSummary(accountId: string): Promise<WelfareSummary> {
+    return apiRequest<WelfareSummary>(`/accounts/${accountId}/welfare/summary`, { method: 'GET' });
+  },
+  upsertConfig(
+    accountId: string,
+    payload: {
+      minContributionTotal?: string;
+      maxAssistanceAmount?: string | null;
+      waitingPeriodDays?: number;
+      allowSelfApproval?: boolean;
+    },
+  ): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/welfare/configuration`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+  recordContribution(
+    accountId: string,
+    payload: { amount: string; paymentMethod: string; paymentReference?: string; notes?: string },
+  ): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/welfare/contributions`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  createRequest(
+    accountId: string,
+    payload: { title: string; description: string; requestedAmount: string },
+  ): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/welfare/requests`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  reviewRequest(
+    accountId: string,
+    requestId: string,
+    payload: { decision: 'APPROVED' | 'REJECTED'; approvedAmount?: string },
+  ): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/welfare/requests/${requestId}/review`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  disburseRequest(
+    accountId: string,
+    requestId: string,
+    payload: { paymentMethod: string; paymentReference: string },
+  ): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/welfare/requests/${requestId}/disburse`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   },
 };
