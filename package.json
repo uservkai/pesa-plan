@@ -1,0 +1,35 @@
+{
+  "name": "pesa-plan",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pesa-plan: Group Financial Management, Reconciliation and Accountability Platform",
+  "workspaces": [
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev:api": "npm --workspace=apps/api run start:dev",
+    "dev:web": "npm --workspace=apps/web run dev",
+    "build": "npm run build:api && npm run build:web",
+    "build:api": "npm --workspace=apps/api run build",
+    "build:web": "npm --workspace=apps/web run build",
+    "typecheck": "npm --workspace=apps/api run typecheck && npm --workspace=apps/web run typecheck",
+    "test": "npm run test:api && npm run test:web",
+    "test:api": "npm --workspace=apps/api run test",
+    "test:api:e2e": "npm --workspace=apps/api run test:e2e",
+    "test:web": "npm --workspace=apps/web run test",
+    "prisma:validate": "npm --workspace=apps/api run prisma:validate",
+    "prisma:generate": "npm --workspace=apps/api run prisma:generate",
+    "prisma:migrate:dev": "npm --workspace=apps/api run prisma:migrate:dev",
+    "prisma:migrate:deploy": "npm --workspace=apps/api run prisma:migrate:deploy",
+    "prisma:seed": "npm --workspace=apps/api run prisma:seed",
+    "format": "prettier --write \"apps/**/*.{ts,tsx,json,css,md}\" \"docs/*.md\""
+  },
+  "devDependencies": {
+    "prettier": "^3.5.3",
+    "typescript": "~6.0.3"
+  }
+}

@@ -1,0 +1,1417 @@
+// Pesa-plan PostgreSQL Prisma Schema
+// Aligned with docs/Pesa-plan-SRS.md (Section 16) and confirmed Phase 1 decisions.
+// Monetary fields use DECIMAL(19, 4) — never floating-point types.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+}
+
+enum GroupStatus {
+  ACTIVE
+  SUSPENDED
+  ARCHIVED
+}
+
+enum RoleScope {
+  PLATFORM
+  GROUP
+  ACCOUNT
+}
+
+enum GroupMembershipStatus {
+  PENDING_INVITATION
+  PENDING_APPROVAL
+  ACTIVE
+  SUSPENDED
+  REJECTED
+  REMOVED
+  LEFT
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  REVOKED
+  EXPIRED
+}
+
+enum MembershipRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum AccountType {
+  FUNDRAISING
+  SHARE_SAVINGS
+  SAVINGS_LENDING
+  WELFARE_EMERGENCY
+  CUSTOM
+}
+
+enum AccountStatus {
+  DRAFT
+  ACTIVE
+  SUSPENDED
+  CLOSED
+}
+
+enum ContributionVisibility {
+  TRANSPARENT
+  PRIVATE
+}
+
+enum AccountMembershipStatus {
+  ACTIVE
+  SUSPENDED
+  REMOVED
+}
+
+enum FinancialPeriodStatus {
+  OPEN
+  CLOSED
+}
+
+enum NormalBalance {
+  DEBIT
+  CREDIT
+}
+
+enum LedgerAccountCategory {
+  ASSET
+  LIABILITY
+  EQUITY
+  INCOME
+  EXPENSE
+}
+
+enum TransactionCategory {
+  CONTRIBUTION
+  PLEDGE_FULFILMENT
+  SAVINGS_DEPOSIT
+  SHARE_PURCHASE
+  SHARE_REDEMPTION
+  LOAN_DISBURSEMENT
+  LOAN_REPAYMENT
+  INTEREST_INCOME
+  EXPENSE
+  DISTRIBUTION
+  WITHDRAWAL
+  ADJUSTMENT
+  REVERSAL
+}
+
+enum TransactionStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  POSTED
+  REVERSED
+}
+
+enum VerificationStatus {
+  RECORDED
+  PENDING_VERIFICATION
+  VERIFIED
+  DISPUTED
+  REVERSED
+}
+
+enum PaymentMethod {
+  MPESA
+  BANK_TRANSFER
+  CASH
+  CHEQUE
+  OTHER
+}
+
+enum PledgeStatus {
+  PENDING
+  PARTIALLY_FULFILLED
+  FULFILLED
+  CANCELLED
+}
+
+enum ContributorType {
+  MEMBER
+  NON_MEMBER
+  EXTERNAL_DONOR
+  ANONYMOUS
+}
+
+enum ContributionFrequency {
+  WEEKLY
+  MONTHLY
+  QUARTERLY
+  AD_HOC
+}
+
+enum ShareTransactionType {
+  PURCHASE
+  ADDITIONAL_PURCHASE
+  TRANSFER_IN
+  TRANSFER_OUT
+  REDEMPTION
+  ADJUSTMENT
+}
+
+enum DistributionMethod {
+  PROPORTIONAL_SHARES
+  AVERAGE_SHARES
+  CUSTOM
+}
+
+enum DistributionStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  DISTRIBUTED
+  CANCELLED
+}
+
+enum SavingsRecordType {
+  DEPOSIT
+  WITHDRAWAL
+}
+
+enum InterestMethod {
+  DECLINING_PRINCIPAL_SIMPLE
+  FLAT_RATE
+}
+
+enum RepaymentAllocationMethod {
+  INTEREST_FIRST
+  PRINCIPAL_FIRST
+}
+
+enum LoanApplicationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum LoanStatus {
+  ACTIVE
+  PAID_OFF
+  OVERDUE
+  DEFAULTED
+  WRITTEN_OFF
+}
+
+enum LoanScheduleStatus {
+  PENDING
+  PARTIAL
+  PAID
+  OVERDUE
+}
+
+enum ExpenseStatus {
+  DRAFT
+  SUBMITTED
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  PAID
+  CANCELLED
+}
+
+enum WelfareRequestStatus {
+  DRAFT
+  SUBMITTED
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  PAID
+  CANCELLED
+}
+
+enum ApprovableEntityType {
+  EXPENSE
+  LOAN_APPLICATION
+  DISTRIBUTION
+  WELFARE_REQUEST
+  ACCOUNT_CLOSURE
+  TRANSACTION_REVERSAL
+}
+
+enum ApprovalRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+  INVALIDATED
+}
+
+enum ApprovalDecisionType {
+  APPROVED
+  REJECTED
+}
+
+enum StatementSourceType {
+  MPESA
+  BANK
+  CASH
+  OTHER
+}
+
+enum StatementFileFormat {
+  CSV
+  XLSX
+}
+
+enum StatementImportStatus {
+  UPLOADED
+  PREVIEWED
+  IMPORTED
+  FAILED
+}
+
+enum TransactionDirection {
+  INFLOW
+  OUTFLOW
+}
+
+enum ExternalTransactionReconStatus {
+  UNMATCHED
+  SUGGESTED
+  MATCHED
+  DISPUTED
+}
+
+enum ReconciliationSessionStatus {
+  NOT_RECONCILED
+  PARTIALLY_RECONCILED
+  RECONCILED
+  DISCREPANCY_DETECTED
+  UNDER_REVIEW
+}
+
+enum ReconciliationMatchType {
+  EXACT_REFERENCE
+  AMOUNT_DATE
+  MANUAL
+  PARTIAL
+}
+
+enum ReconciliationMatchStatus {
+  SUGGESTED
+  CONFIRMED
+  REJECTED
+  DISPUTED
+}
+
+enum StorageProvider {
+  LOCAL
+  S3
+}
+
+// ============================================================================
+// 1. IDENTITY, AUTHENTICATION & SESSIONS
+// ============================================================================
+
+model User {
+  id              String     @id @default(uuid()) @db.Uuid
+  email           String     @unique @db.VarChar(255)
+  phone           String?    @unique @db.VarChar(32)
+  fullName        String     @db.VarChar(200)
+  passwordHash    String     @db.VarChar(255)
+  status          UserStatus @default(ACTIVE)
+  emailVerifiedAt DateTime?  @db.Timestamptz(3)
+  phoneVerifiedAt DateTime?  @db.Timestamptz(3)
+  // Extensibility fields for future MFA (deferred in MVP)
+  mfaEnabled      Boolean    @default(false)
+  mfaMethod       String?    @db.VarChar(32)
+  timezone        String     @default("Africa/Nairobi") @db.VarChar(64)
+  lastLoginAt     DateTime?  @db.Timestamptz(3)
+  createdAt       DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime   @updatedAt @db.Timestamptz(3)
+  deletedAt       DateTime?  @db.Timestamptz(3)
+
+  sessions                   UserSession[]
+  passwordResetTokens        PasswordResetToken[]
+  createdGroups              Group[]                  @relation("GroupCreator")
+  groupMemberships           GroupMembership[]
+  sentInvitations            GroupInvitation[]        @relation("InvitationSender")
+  membershipRequests         MembershipRequest[]      @relation("MembershipRequester")
+  reviewedMembershipRequests MembershipRequest[]      @relation("MembershipReviewer")
+  createdAccounts            FinancialAccount[]       @relation("AccountCreator")
+  closedAccounts             FinancialAccount[]       @relation("AccountCloser")
+  accountMemberships         AccountMembership[]
+  closedPeriods              FinancialPeriod[]        @relation("PeriodCloser")
+  recordedTransactions       FinancialTransaction[]   @relation("TransactionRecorder")
+  approvedTransactions       FinancialTransaction[]   @relation("TransactionApprover")
+  reversedTransactions       FinancialTransaction[]   @relation("TransactionReverser")
+  postedJournalEntries       JournalEntry[]           @relation("JournalPoster")
+  pledges                    Pledge[]                 @relation("PledgeMember")
+  createdPledges             Pledge[]                 @relation("PledgeCreator")
+  contributions              Contribution[]           @relation("ContributionMember")
+  recordedContributions      Contribution[]           @relation("ContributionRecorder")
+  shareholdings              MemberShareholding[]
+  shareTransactions          ShareTransaction[]       @relation("ShareHolder")
+  targetedShareTransfers     ShareTransaction[]       @relation("ShareTransferTarget")
+  recordedShareTransactions  ShareTransaction[]       @relation("ShareTransactionRecorder")
+  createdDistributions       Distribution[]           @relation("DistributionCreator")
+  approvedDistributions      Distribution[]           @relation("DistributionApprover")
+  distributionAllocations    DistributionAllocation[]
+  savingsRecords             SavingsRecord[]          @relation("SavingsMember")
+  recordedSavings            SavingsRecord[]          @relation("SavingsRecorder")
+  loanApplications           LoanApplication[]        @relation("LoanApplicant")
+  reviewedLoanApplications   LoanApplication[]        @relation("LoanApplicationReviewer")
+  loans                      Loan[]                   @relation("LoanBorrower")
+  assessedInterest           InterestAssessment[]     @relation("InterestAssessor")
+  recordedLoanRepayments     LoanRepayment[]          @relation("LoanRepaymentRecorder")
+  welfareBenefits            WelfareRequest[]         @relation("WelfareBeneficiary")
+  submittedWelfareRequests   WelfareRequest[]         @relation("WelfareSubmitter")
+  submittedExpenses          Expense[]                @relation("ExpenseSubmitter")
+  paidExpenses               Expense[]                @relation("ExpensePayer")
+  approvalRequests           ApprovalRequest[]        @relation("ApprovalRequester")
+  approvalDecisions          ApprovalDecision[]       @relation("ApprovalDecider")
+  importedStatements         ExternalStatement[]      @relation("StatementImporter")
+  createdReconciliations     ReconciliationSession[]  @relation("ReconciliationCreator")
+  completedReconciliations   ReconciliationSession[]  @relation("ReconciliationCompleter")
+  confirmedMatches           ReconciliationMatch[]    @relation("MatchConfirmer")
+  uploadedFiles              UploadedFile[]
+  auditLogs                  AuditLog[]
+  notifications              Notification[]
+
+  @@index([status])
+  @@index([deletedAt])
+}
+
+model UserSession {
+  id               String    @id @default(uuid()) @db.Uuid
+  userId           String    @db.Uuid
+  refreshTokenHash String    @unique @db.VarChar(255)
+  userAgent        String?   @db.VarChar(512)
+  ipAddress        String?   @db.VarChar(64)
+  expiresAt        DateTime  @db.Timestamptz(3)
+  revokedAt        DateTime? @db.Timestamptz(3)
+  createdAt        DateTime  @default(now()) @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String    @unique @db.VarChar(255)
+  expiresAt DateTime  @db.Timestamptz(3)
+  usedAt    DateTime? @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// ============================================================================
+// 2. GROUPS, ROLES, PERMISSIONS & MEMBERSHIPS
+// ============================================================================
+
+model Group {
+  id                 String      @id @default(uuid()) @db.Uuid
+  name               String      @db.VarChar(200)
+  slug               String      @unique @db.VarChar(120)
+  description        String?     @db.Text
+  category           String?     @db.VarChar(100)
+  country            String      @default("KE") @db.VarChar(8)
+  currency           String      @default("KES") @db.VarChar(8)
+  contactEmail       String?     @db.VarChar(255)
+  contactPhone       String?     @db.VarChar(32)
+  registrationNumber String?     @db.VarChar(120)
+  status             GroupStatus @default(ACTIVE)
+  createdById        String      @db.Uuid
+  createdAt          DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime    @updatedAt @db.Timestamptz(3)
+
+  createdBy          User                @relation("GroupCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  memberships        GroupMembership[]
+  invitations        GroupInvitation[]
+  membershipRequests MembershipRequest[]
+  financialAccounts  FinancialAccount[]
+  uploadedFiles      UploadedFile[]
+  auditLogs          AuditLog[]
+  notifications      Notification[]
+
+  @@index([status])
+  @@index([createdById])
+}
+
+model Role {
+  id          String    @id @default(uuid()) @db.Uuid
+  code        String    @unique @db.VarChar(64)
+  name        String    @db.VarChar(120)
+  description String?   @db.Text
+  scope       RoleScope
+  isSystem    Boolean   @default(true)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
+
+  rolePermissions    RolePermission[]
+  groupMemberships   GroupMembership[]
+  invitations        GroupInvitation[]
+  accountMemberships AccountMembership[]
+}
+
+model Permission {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique @db.VarChar(64)
+  description String?  @db.Text
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  rolePermissions            RolePermission[]
+  accountPermissionOverrides AccountPermissionOverride[]
+}
+
+model RolePermission {
+  roleId       String   @db.Uuid
+  permissionId String   @db.Uuid
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+model GroupMembership {
+  id        String                @id @default(uuid()) @db.Uuid
+  groupId   String                @db.Uuid
+  userId    String                @db.Uuid
+  roleId    String                @db.Uuid
+  status    GroupMembershipStatus @default(ACTIVE)
+  joinedAt  DateTime?             @db.Timestamptz(3)
+  leftAt    DateTime?             @db.Timestamptz(3)
+  createdAt DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime              @updatedAt @db.Timestamptz(3)
+
+  group Group @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Restrict)
+  role  Role  @relation(fields: [roleId], references: [id], onDelete: Restrict)
+
+  @@unique([groupId, userId])
+  @@index([userId, status])
+  @@index([groupId, status])
+}
+
+model GroupInvitation {
+  id          String           @id @default(uuid()) @db.Uuid
+  groupId     String           @db.Uuid
+  invitedById String           @db.Uuid
+  email       String?          @db.VarChar(255)
+  phone       String?          @db.VarChar(32)
+  roleId      String           @db.Uuid
+  tokenHash   String           @unique @db.VarChar(255)
+  inviteCode  String           @unique @db.VarChar(32)
+  status      InvitationStatus @default(PENDING)
+  expiresAt   DateTime         @db.Timestamptz(3)
+  respondedAt DateTime?        @db.Timestamptz(3)
+  createdAt   DateTime         @default(now()) @db.Timestamptz(3)
+
+  group     Group @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  invitedBy User  @relation("InvitationSender", fields: [invitedById], references: [id], onDelete: Restrict)
+  role      Role  @relation(fields: [roleId], references: [id], onDelete: Restrict)
+
+  @@index([groupId, status])
+  @@index([email])
+}
+
+model MembershipRequest {
+  id             String                  @id @default(uuid()) @db.Uuid
+  groupId        String                  @db.Uuid
+  userId         String                  @db.Uuid
+  inviteCodeUsed String?                 @db.VarChar(32)
+  message        String?                 @db.Text
+  status         MembershipRequestStatus @default(PENDING)
+  reviewedById   String?                 @db.Uuid
+  reviewedAt     DateTime?               @db.Timestamptz(3)
+  reviewNote     String?                 @db.Text
+  createdAt      DateTime                @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime                @updatedAt @db.Timestamptz(3)
+
+  group      Group @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user       User  @relation("MembershipRequester", fields: [userId], references: [id], onDelete: Restrict)
+  reviewedBy User? @relation("MembershipReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
+
+  @@index([groupId, status])
+  @@index([userId, status])
+}
+
+// ============================================================================
+// 3. FINANCIAL ACCOUNTS, CONFIGURATIONS & ACCOUNT PERMISSIONS
+// ============================================================================
+
+model FinancialAccount {
+  id                     String                 @id @default(uuid()) @db.Uuid
+  groupId                String                 @db.Uuid
+  name                   String                 @db.VarChar(200)
+  accountType            AccountType
+  description            String?                @db.Text
+  purpose                String?                @db.Text
+  currency               String                 @default("KES") @db.VarChar(8)
+  status                 AccountStatus          @default(DRAFT)
+  contributionVisibility ContributionVisibility @default(TRANSPARENT)
+  openingDate            DateTime?              @db.Timestamptz(3)
+  closingDate            DateTime?              @db.Timestamptz(3)
+  createdById            String                 @db.Uuid
+  closedById             String?                @db.Uuid
+  closedAt               DateTime?              @db.Timestamptz(3)
+  createdAt              DateTime               @default(now()) @db.Timestamptz(3)
+  updatedAt              DateTime               @updatedAt @db.Timestamptz(3)
+
+  group                  Group                   @relation(fields: [groupId], references: [id], onDelete: Restrict)
+  createdBy              User                    @relation("AccountCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  closedBy               User?                   @relation("AccountCloser", fields: [closedById], references: [id], onDelete: Restrict)
+  configuration          AccountConfiguration?
+  memberships            AccountMembership[]
+  financialPeriods       FinancialPeriod[]
+  ledgerAccounts         LedgerAccount[]
+  transactions           FinancialTransaction[]
+  journalEntries         JournalEntry[]
+  fundraisingCampaign    FundraisingCampaign?
+  pledges                Pledge[]
+  contributions          Contribution[]
+  shareConfiguration     ShareConfiguration?
+  memberShareholdings    MemberShareholding[]
+  shareTransactions      ShareTransaction[]
+  distributions          Distribution[]
+  savingsRecords         SavingsRecord[]
+  loanConfiguration      LoanConfiguration?
+  loanApplications       LoanApplication[]
+  loans                  Loan[]
+  welfareRequests        WelfareRequest[]
+  expenses               Expense[]
+  approvalRules          ApprovalRule[]
+  approvalRequests       ApprovalRequest[]
+  externalStatements     ExternalStatement[]
+  reconciliationSessions ReconciliationSession[]
+  uploadedFiles          UploadedFile[]
+  auditLogs              AuditLog[]
+  notifications          Notification[]
+
+  @@index([groupId, status])
+  @@index([groupId, accountType])
+}
+
+model AccountConfiguration {
+  id                          String   @id @default(uuid()) @db.Uuid
+  financialAccountId          String   @unique @db.Uuid
+  allowNonMemberContributions Boolean  @default(false)
+  allowAnonymousContributions Boolean  @default(false)
+  requireExpenseApproval      Boolean  @default(true)
+  minExpenseApprovers         Int      @default(1)
+  allowSelfApproval           Boolean  @default(false)
+  customRules                 Json?
+  createdAt                   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt                   DateTime @updatedAt @db.Timestamptz(3)
+
+  financialAccount FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Cascade)
+}
+
+model AccountMembership {
+  id                 String                  @id @default(uuid()) @db.Uuid
+  financialAccountId String                  @db.Uuid
+  userId             String                  @db.Uuid
+  roleId             String                  @db.Uuid
+  status             AccountMembershipStatus @default(ACTIVE)
+  createdAt          DateTime                @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime                @updatedAt @db.Timestamptz(3)
+
+  financialAccount    FinancialAccount            @relation(fields: [financialAccountId], references: [id], onDelete: Cascade)
+  user                User                        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  role                Role                        @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  permissionOverrides AccountPermissionOverride[]
+
+  @@unique([financialAccountId, userId])
+  @@index([userId, status])
+}
+
+model AccountPermissionOverride {
+  id                  String   @id @default(uuid()) @db.Uuid
+  accountMembershipId String   @db.Uuid
+  permissionId        String   @db.Uuid
+  granted             Boolean
+  createdAt           DateTime @default(now()) @db.Timestamptz(3)
+
+  accountMembership AccountMembership @relation(fields: [accountMembershipId], references: [id], onDelete: Cascade)
+  permission        Permission        @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([accountMembershipId, permissionId])
+}
+
+model FinancialPeriod {
+  id                 String                @id @default(uuid()) @db.Uuid
+  financialAccountId String                @db.Uuid
+  name               String                @db.VarChar(120)
+  startDate          DateTime              @db.Timestamptz(3)
+  endDate            DateTime              @db.Timestamptz(3)
+  status             FinancialPeriodStatus @default(OPEN)
+  closedAt           DateTime?             @db.Timestamptz(3)
+  closedById         String?               @db.Uuid
+  createdAt          DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime              @updatedAt @db.Timestamptz(3)
+
+  financialAccount FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  closedBy         User?            @relation("PeriodCloser", fields: [closedById], references: [id], onDelete: Restrict)
+  distributions    Distribution[]
+
+  @@index([financialAccountId, status])
+}
+
+// ============================================================================
+// 4. DOUBLE-ENTRY LEDGER & TRANSACTIONS
+// ============================================================================
+
+model LedgerAccount {
+  id                 String                @id @default(uuid()) @db.Uuid
+  financialAccountId String                @db.Uuid
+  code               String                @db.VarChar(32)
+  name               String                @db.VarChar(160)
+  normalBalance      NormalBalance
+  category           LedgerAccountCategory
+  isSystem           Boolean               @default(true)
+  createdAt          DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime              @updatedAt @db.Timestamptz(3)
+
+  financialAccount FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  journalLines     JournalLine[]
+
+  @@unique([financialAccountId, code])
+  @@index([financialAccountId, category])
+}
+
+model FinancialTransaction {
+  id                 String              @id @default(uuid()) @db.Uuid
+  financialAccountId String              @db.Uuid
+  transactionNumber  String              @unique @db.VarChar(64)
+  category           TransactionCategory
+  status             TransactionStatus   @default(DRAFT)
+  verificationStatus VerificationStatus  @default(RECORDED)
+  amount             Decimal             @db.Decimal(19, 4)
+  currency           String              @default("KES") @db.VarChar(8)
+  paymentMethod      PaymentMethod?
+  externalReference  String?             @db.VarChar(160)
+  description        String              @db.Text
+  transactionDate    DateTime            @db.Timestamptz(3)
+  recordedById       String              @db.Uuid
+  approvedById       String?             @db.Uuid
+  postedAt           DateTime?           @db.Timestamptz(3)
+  reversedById       String?             @db.Uuid
+  reversedAt         DateTime?           @db.Timestamptz(3)
+  reversalOfId       String?             @db.Uuid
+  reversalReason     String?             @db.Text
+  idempotencyKey     String?             @db.VarChar(128)
+  createdAt          DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime            @updatedAt @db.Timestamptz(3)
+
+  financialAccount       FinancialAccount        @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  recordedBy             User                    @relation("TransactionRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+  approvedBy             User?                   @relation("TransactionApprover", fields: [approvedById], references: [id], onDelete: Restrict)
+  reversedBy             User?                   @relation("TransactionReverser", fields: [reversedById], references: [id], onDelete: Restrict)
+  reversalOf             FinancialTransaction?   @relation("TransactionReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversedByTransactions FinancialTransaction[]  @relation("TransactionReversal")
+  journalEntries         JournalEntry[]
+  references             TransactionReference[]
+  attachments            TransactionAttachment[]
+  contribution           Contribution?
+  shareTransaction       ShareTransaction?
+  savingsRecord          SavingsRecord?
+  loanDisbursement       Loan?                   @relation("LoanDisbursementTx")
+  loanRepayment          LoanRepayment?
+  interestAssessment     InterestAssessment?     @relation("InterestAssessmentTx")
+  expensePayment         Expense?                @relation("ExpensePaymentTx")
+  distributionAllocation DistributionAllocation? @relation("DistributionAllocationTx")
+  reconciliationMatches  ReconciliationMatch[]
+
+  @@unique([financialAccountId, idempotencyKey])
+  @@index([financialAccountId, status, transactionDate])
+  @@index([financialAccountId, externalReference])
+  @@index([recordedById])
+}
+
+model JournalEntry {
+  id                 String   @id @default(uuid()) @db.Uuid
+  financialAccountId String   @db.Uuid
+  transactionId      String   @db.Uuid
+  entryNumber        String   @unique @db.VarChar(64)
+  description        String   @db.Text
+  postedAt           DateTime @db.Timestamptz(3)
+  postedById         String   @db.Uuid
+  isReversal         Boolean  @default(false)
+  reversedEntryId    String?  @db.Uuid
+  createdAt          DateTime @default(now()) @db.Timestamptz(3)
+
+  financialAccount FinancialAccount     @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  transaction      FinancialTransaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  postedBy         User                 @relation("JournalPoster", fields: [postedById], references: [id], onDelete: Restrict)
+  reversedEntry    JournalEntry?        @relation("JournalEntryReversal", fields: [reversedEntryId], references: [id], onDelete: Restrict)
+  reversingEntries JournalEntry[]       @relation("JournalEntryReversal")
+  lines            JournalLine[]
+
+  @@index([financialAccountId, postedAt])
+  @@index([transactionId])
+}
+
+model JournalLine {
+  id              String   @id @default(uuid()) @db.Uuid
+  journalEntryId  String   @db.Uuid
+  ledgerAccountId String   @db.Uuid
+  debitAmount     Decimal  @default(0) @db.Decimal(19, 4)
+  creditAmount    Decimal  @default(0) @db.Decimal(19, 4)
+  currency        String   @default("KES") @db.VarChar(8)
+  memo            String?  @db.VarChar(255)
+  createdAt       DateTime @default(now()) @db.Timestamptz(3)
+
+  journalEntry  JournalEntry  @relation(fields: [journalEntryId], references: [id], onDelete: Restrict)
+  ledgerAccount LedgerAccount @relation(fields: [ledgerAccountId], references: [id], onDelete: Restrict)
+
+  @@index([journalEntryId])
+  @@index([ledgerAccountId])
+}
+
+model TransactionReference {
+  id            String   @id @default(uuid()) @db.Uuid
+  transactionId String   @db.Uuid
+  provider      String   @db.VarChar(64)
+  referenceCode String   @db.VarChar(160)
+  rawPayload    Json?
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+
+  transaction FinancialTransaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+
+  @@index([provider, referenceCode])
+}
+
+model TransactionAttachment {
+  id             String   @id @default(uuid()) @db.Uuid
+  transactionId  String   @db.Uuid
+  uploadedFileId String   @db.Uuid
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  transaction  FinancialTransaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  uploadedFile UploadedFile         @relation(fields: [uploadedFileId], references: [id], onDelete: Restrict)
+
+  @@unique([transactionId, uploadedFileId])
+}
+
+// ============================================================================
+// 5. FUNDRAISING / HARAMBEE
+// ============================================================================
+
+model FundraisingCampaign {
+  id                 String    @id @default(uuid()) @db.Uuid
+  financialAccountId String    @unique @db.Uuid
+  targetAmount       Decimal   @db.Decimal(19, 4)
+  startDate          DateTime  @db.Timestamptz(3)
+  endDate            DateTime? @db.Timestamptz(3)
+  createdAt          DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime  @updatedAt @db.Timestamptz(3)
+
+  financialAccount FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Cascade)
+}
+
+model Pledge {
+  id                 String       @id @default(uuid()) @db.Uuid
+  financialAccountId String       @db.Uuid
+  memberUserId       String?      @db.Uuid
+  pledgerName        String       @db.VarChar(200)
+  pledgerContact     String?      @db.VarChar(120)
+  amount             Decimal      @db.Decimal(19, 4)
+  fulfilledAmount    Decimal      @default(0) @db.Decimal(19, 4)
+  currency           String       @default("KES") @db.VarChar(8)
+  description        String?      @db.Text
+  pledgeDate         DateTime     @db.Timestamptz(3)
+  expectedDate       DateTime?    @db.Timestamptz(3)
+  status             PledgeStatus @default(PENDING)
+  createdById        String       @db.Uuid
+  createdAt          DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime     @updatedAt @db.Timestamptz(3)
+
+  financialAccount FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  member           User?            @relation("PledgeMember", fields: [memberUserId], references: [id], onDelete: Restrict)
+  createdBy        User             @relation("PledgeCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  contributions    Contribution[]
+
+  @@index([financialAccountId, status])
+  @@index([memberUserId])
+}
+
+model Contribution {
+  id                 String             @id @default(uuid()) @db.Uuid
+  financialAccountId String             @db.Uuid
+  pledgeId           String?            @db.Uuid
+  transactionId      String?            @unique @db.Uuid
+  contributorUserId  String?            @db.Uuid
+  contributorType    ContributorType    @default(MEMBER)
+  contributorName    String?            @db.VarChar(200)
+  amount             Decimal            @db.Decimal(19, 4)
+  currency           String             @default("KES") @db.VarChar(8)
+  paymentMethod      PaymentMethod
+  paymentReference   String?            @db.VarChar(160)
+  transactionDate    DateTime           @db.Timestamptz(3)
+  recordedById       String             @db.Uuid
+  verificationStatus VerificationStatus @default(RECORDED)
+  notes              String?            @db.Text
+  createdAt          DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime           @updatedAt @db.Timestamptz(3)
+
+  financialAccount FinancialAccount      @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  pledge           Pledge?               @relation(fields: [pledgeId], references: [id], onDelete: Restrict)
+  transaction      FinancialTransaction? @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  contributor      User?                 @relation("ContributionMember", fields: [contributorUserId], references: [id], onDelete: Restrict)
+  recordedBy       User                  @relation("ContributionRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+
+  @@index([financialAccountId, verificationStatus])
+  @@index([contributorUserId])
+  @@index([pledgeId])
+}
+
+// ============================================================================
+// 6. SHARE-BASED SAVINGS & DISTRIBUTIONS
+// ============================================================================
+
+model ShareConfiguration {
+  id                    String                @id @default(uuid()) @db.Uuid
+  financialAccountId    String                @unique @db.Uuid
+  shareValue            Decimal               @db.Decimal(19, 4)
+  minShares             Int                   @default(1)
+  maxShares             Int?
+  contributionFrequency ContributionFrequency @default(MONTHLY)
+  allowTransfer         Boolean               @default(false)
+  allowRedemption       Boolean               @default(false)
+  distributionMethod    DistributionMethod    @default(PROPORTIONAL_SHARES)
+  createdAt             DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime              @updatedAt @db.Timestamptz(3)
+
+  financialAccount FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Cascade)
+}
+
+model MemberShareholding {
+  id                 String   @id @default(uuid()) @db.Uuid
+  financialAccountId String   @db.Uuid
+  userId             String   @db.Uuid
+  totalShares        Decimal  @default(0) @db.Decimal(19, 4)
+  totalValue         Decimal  @default(0) @db.Decimal(19, 4)
+  updatedAt          DateTime @updatedAt @db.Timestamptz(3)
+
+  financialAccount FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  user             User             @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([financialAccountId, userId])
+  @@index([userId])
+}
+
+model ShareTransaction {
+  id                 String               @id @default(uuid()) @db.Uuid
+  financialAccountId String               @db.Uuid
+  userId             String               @db.Uuid
+  targetUserId       String?              @db.Uuid
+  transactionId      String?              @unique @db.Uuid
+  type               ShareTransactionType
+  shares             Decimal              @db.Decimal(19, 4)
+  sharePrice         Decimal              @db.Decimal(19, 4)
+  totalAmount        Decimal              @db.Decimal(19, 4)
+  reason             String?              @db.Text
+  recordedById       String               @db.Uuid
+  createdAt          DateTime             @default(now()) @db.Timestamptz(3)
+
+  financialAccount FinancialAccount      @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  user             User                  @relation("ShareHolder", fields: [userId], references: [id], onDelete: Restrict)
+  targetUser       User?                 @relation("ShareTransferTarget", fields: [targetUserId], references: [id], onDelete: Restrict)
+  transaction      FinancialTransaction? @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  recordedBy       User                  @relation("ShareTransactionRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+
+  @@index([financialAccountId, userId])
+}
+
+model Distribution {
+  id                 String             @id @default(uuid()) @db.Uuid
+  financialAccountId String             @db.Uuid
+  periodId           String?            @db.Uuid
+  totalIncome        Decimal            @db.Decimal(19, 4)
+  totalExpenses      Decimal            @db.Decimal(19, 4)
+  distributableSurplus Decimal          @db.Decimal(19, 4)
+  distributedAmount  Decimal            @db.Decimal(19, 4)
+  allocationMethod   DistributionMethod
+  status             DistributionStatus @default(DRAFT)
+  approvedById       String?            @db.Uuid
+  approvedAt         DateTime?          @db.Timestamptz(3)
+  createdById        String             @db.Uuid
+  createdAt          DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime           @updatedAt @db.Timestamptz(3)
+
+  financialAccount FinancialAccount         @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  period           FinancialPeriod?         @relation(fields: [periodId], references: [id], onDelete: Restrict)
+  approvedBy       User?                    @relation("DistributionApprover", fields: [approvedById], references: [id], onDelete: Restrict)
+  createdBy        User                     @relation("DistributionCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  allocations      DistributionAllocation[]
+
+  @@index([financialAccountId, status])
+}
+
+model DistributionAllocation {
+  id             String  @id @default(uuid()) @db.Uuid
+  distributionId String  @db.Uuid
+  userId         String  @db.Uuid
+  eligibleShares Decimal @db.Decimal(19, 4)
+  amount         Decimal @db.Decimal(19, 4)
+  transactionId  String? @unique @db.Uuid
+
+  distribution Distribution          @relation(fields: [distributionId], references: [id], onDelete: Cascade)
+  user         User                  @relation(fields: [userId], references: [id], onDelete: Restrict)
+  transaction  FinancialTransaction? @relation("DistributionAllocationTx", fields: [transactionId], references: [id], onDelete: Restrict)
+
+  @@unique([distributionId, userId])
+}
+
+// ============================================================================
+// 7. SAVINGS & LENDING
+// ============================================================================
+
+model SavingsRecord {
+  id                 String            @id @default(uuid()) @db.Uuid
+  financialAccountId String            @db.Uuid
+  userId             String            @db.Uuid
+  transactionId      String            @unique @db.Uuid
+  type               SavingsRecordType
+  amount             Decimal           @db.Decimal(19, 4)
+  recordedById       String            @db.Uuid
+  createdAt          DateTime          @default(now()) @db.Timestamptz(3)
+
+  financialAccount FinancialAccount     @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  user             User                 @relation("SavingsMember", fields: [userId], references: [id], onDelete: Restrict)
+  transaction      FinancialTransaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  recordedBy       User                 @relation("SavingsRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+
+  @@index([financialAccountId, userId])
+}
+
+model LoanConfiguration {
+  id                    String                    @id @default(uuid()) @db.Uuid
+  financialAccountId    String                    @unique @db.Uuid
+  monthlyInterestRate   Decimal                   @db.Decimal(8, 4)
+  interestMethod        InterestMethod            @default(DECLINING_PRINCIPAL_SIMPLE)
+  repaymentAllocation   RepaymentAllocationMethod @default(INTEREST_FIRST)
+  allowPartialRepayment Boolean                   @default(true)
+  roundingDecimals      Int                       @default(2)
+  createdAt             DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime                  @updatedAt @db.Timestamptz(3)
+
+  financialAccount FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Cascade)
+}
+
+model LoanApplication {
+  id                 String                @id @default(uuid()) @db.Uuid
+  financialAccountId String                @db.Uuid
+  applicantUserId    String                @db.Uuid
+  requestedAmount    Decimal               @db.Decimal(19, 4)
+  purpose            String                @db.Text
+  repaymentMonths    Int
+  proposedSchedule   Json?
+  status             LoanApplicationStatus @default(PENDING)
+  reviewedById       String?               @db.Uuid
+  reviewedAt         DateTime?             @db.Timestamptz(3)
+  reviewNotes        String?               @db.Text
+  appliedAt          DateTime              @default(now()) @db.Timestamptz(3)
+  createdAt          DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime              @updatedAt @db.Timestamptz(3)
+
+  financialAccount FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  applicant        User             @relation("LoanApplicant", fields: [applicantUserId], references: [id], onDelete: Restrict)
+  reviewedBy       User?            @relation("LoanApplicationReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
+  loan             Loan?
+
+  @@index([financialAccountId, status])
+  @@index([applicantUserId])
+}
+
+model Loan {
+  id                        String                    @id @default(uuid()) @db.Uuid
+  financialAccountId        String                    @db.Uuid
+  applicationId             String                    @unique @db.Uuid
+  borrowerUserId            String                    @db.Uuid
+  principalAmount           Decimal                   @db.Decimal(19, 4)
+  // Snapshot of approved loan terms so account setting edits never silently rewrite history
+  interestRate              Decimal                   @db.Decimal(8, 4)
+  interestMethod            InterestMethod
+  repaymentAllocation       RepaymentAllocationMethod
+  outstandingPrincipal      Decimal                   @db.Decimal(19, 4)
+  outstandingInterest       Decimal                   @db.Decimal(19, 4)
+  status                    LoanStatus                @default(ACTIVE)
+  disbursementTransactionId String?                   @unique @db.Uuid
+  disbursedAt               DateTime?                 @db.Timestamptz(3)
+  dueDate                   DateTime?                 @db.Timestamptz(3)
+  createdAt                 DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt                 DateTime                  @updatedAt @db.Timestamptz(3)
+
+  financialAccount        FinancialAccount      @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  application             LoanApplication       @relation(fields: [applicationId], references: [id], onDelete: Restrict)
+  borrower                User                  @relation("LoanBorrower", fields: [borrowerUserId], references: [id], onDelete: Restrict)
+  disbursementTransaction FinancialTransaction? @relation("LoanDisbursementTx", fields: [disbursementTransactionId], references: [id], onDelete: Restrict)
+  schedules               LoanSchedule[]
+  interestAssessments     InterestAssessment[]
+  repayments              LoanRepayment[]
+
+  @@index([financialAccountId, status])
+  @@index([borrowerUserId])
+}
+
+model LoanSchedule {
+  id                String             @id @default(uuid()) @db.Uuid
+  loanId            String             @db.Uuid
+  installmentNumber Int
+  dueDate           DateTime           @db.Timestamptz(3)
+  expectedPrincipal Decimal            @db.Decimal(19, 4)
+  expectedInterest  Decimal            @db.Decimal(19, 4)
+  paidPrincipal     Decimal            @default(0) @db.Decimal(19, 4)
+  paidInterest      Decimal            @default(0) @db.Decimal(19, 4)
+  status            LoanScheduleStatus @default(PENDING)
+
+  loan Loan @relation(fields: [loanId], references: [id], onDelete: Cascade)
+
+  @@unique([loanId, installmentNumber])
+}
+
+model InterestAssessment {
+  id             String   @id @default(uuid()) @db.Uuid
+  loanId         String   @db.Uuid
+  periodStart    DateTime @db.Timestamptz(3)
+  periodEnd      DateTime @db.Timestamptz(3)
+  principalBase  Decimal  @db.Decimal(19, 4)
+  rateApplied    Decimal  @db.Decimal(8, 4)
+  interestAmount Decimal  @db.Decimal(19, 4)
+  transactionId  String?  @unique @db.Uuid
+  assessedById   String   @db.Uuid
+  assessedAt     DateTime @default(now()) @db.Timestamptz(3)
+
+  loan        Loan                  @relation(fields: [loanId], references: [id], onDelete: Restrict)
+  transaction FinancialTransaction? @relation("InterestAssessmentTx", fields: [transactionId], references: [id], onDelete: Restrict)
+  assessedBy  User                  @relation("InterestAssessor", fields: [assessedById], references: [id], onDelete: Restrict)
+
+  @@index([loanId, periodStart])
+}
+
+model LoanRepayment {
+  id                   String   @id @default(uuid()) @db.Uuid
+  loanId               String   @db.Uuid
+  transactionId        String   @unique @db.Uuid
+  totalAmount          Decimal  @db.Decimal(19, 4)
+  allocatedToInterest  Decimal  @db.Decimal(19, 4)
+  allocatedToPrincipal Decimal  @db.Decimal(19, 4)
+  recordedById         String   @db.Uuid
+  repaidAt             DateTime @db.Timestamptz(3)
+  createdAt            DateTime @default(now()) @db.Timestamptz(3)
+
+  loan        Loan                 @relation(fields: [loanId], references: [id], onDelete: Restrict)
+  transaction FinancialTransaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  recordedBy  User                 @relation("LoanRepaymentRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+
+  @@index([loanId, repaidAt])
+}
+
+// ============================================================================
+// 8. WELFARE / EMERGENCY, EXPENSES & APPROVALS
+// ============================================================================
+
+model WelfareRequest {
+  id                 String               @id @default(uuid()) @db.Uuid
+  financialAccountId String               @db.Uuid
+  beneficiaryUserId  String               @db.Uuid
+  title              String               @db.VarChar(200)
+  description        String               @db.Text
+  requestedAmount    Decimal              @db.Decimal(19, 4)
+  approvedAmount     Decimal?             @db.Decimal(19, 4)
+  status             WelfareRequestStatus @default(DRAFT)
+  expenseId          String?              @unique @db.Uuid
+  submittedById      String               @db.Uuid
+  createdAt          DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime             @updatedAt @db.Timestamptz(3)
+
+  financialAccount FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  beneficiary      User             @relation("WelfareBeneficiary", fields: [beneficiaryUserId], references: [id], onDelete: Restrict)
+  submittedBy      User             @relation("WelfareSubmitter", fields: [submittedById], references: [id], onDelete: Restrict)
+  expense          Expense?         @relation(fields: [expenseId], references: [id], onDelete: Restrict)
+
+  @@index([financialAccountId, status])
+  @@index([beneficiaryUserId])
+}
+
+model Expense {
+  id                   String         @id @default(uuid()) @db.Uuid
+  financialAccountId   String         @db.Uuid
+  title                String         @db.VarChar(200)
+  description          String         @db.Text
+  category             String         @db.VarChar(100)
+  payee                String         @db.VarChar(200)
+  amount               Decimal        @db.Decimal(19, 4)
+  currency             String         @default("KES") @db.VarChar(8)
+  paymentMethod        PaymentMethod?
+  requestedPaymentDate DateTime?      @db.Timestamptz(3)
+  paidAt               DateTime?      @db.Timestamptz(3)
+  paymentReference     String?        @db.VarChar(160)
+  status               ExpenseStatus  @default(DRAFT)
+  submittedById        String         @db.Uuid
+  paidById             String?        @db.Uuid
+  paymentTransactionId String?        @unique @db.Uuid
+  createdAt            DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime       @updatedAt @db.Timestamptz(3)
+
+  financialAccount   FinancialAccount      @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  submittedBy        User                  @relation("ExpenseSubmitter", fields: [submittedById], references: [id], onDelete: Restrict)
+  paidBy             User?                 @relation("ExpensePayer", fields: [paidById], references: [id], onDelete: Restrict)
+  paymentTransaction FinancialTransaction? @relation("ExpensePaymentTx", fields: [paymentTransactionId], references: [id], onDelete: Restrict)
+  welfareRequest     WelfareRequest?
+
+  @@index([financialAccountId, status])
+  @@index([submittedById])
+}
+
+model ApprovalRule {
+  id                 String               @id @default(uuid()) @db.Uuid
+  financialAccountId String               @db.Uuid
+  entityType         ApprovableEntityType
+  requiredApprovals  Int                  @default(1)
+  allowSelfApproval  Boolean              @default(false)
+  minAmountThreshold Decimal?             @db.Decimal(19, 4)
+  isActive           Boolean              @default(true)
+  createdAt          DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime             @updatedAt @db.Timestamptz(3)
+
+  financialAccount FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Cascade)
+
+  @@unique([financialAccountId, entityType])
+}
+
+model ApprovalRequest {
+  id                 String                @id @default(uuid()) @db.Uuid
+  financialAccountId String                @db.Uuid
+  entityType         ApprovableEntityType
+  entityId           String                @db.Uuid
+  requiredApprovals  Int                   @default(1)
+  status             ApprovalRequestStatus @default(PENDING)
+  requestedById      String                @db.Uuid
+  invalidatedReason  String?               @db.Text
+  createdAt          DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime              @updatedAt @db.Timestamptz(3)
+
+  financialAccount FinancialAccount   @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  requestedBy      User               @relation("ApprovalRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  decisions        ApprovalDecision[]
+
+  @@index([financialAccountId, status])
+  @@index([entityType, entityId])
+}
+
+model ApprovalDecision {
+  id                String               @id @default(uuid()) @db.Uuid
+  approvalRequestId String               @db.Uuid
+  decidedById       String               @db.Uuid
+  decision          ApprovalDecisionType
+  comment           String?              @db.Text
+  decidedAt         DateTime             @default(now()) @db.Timestamptz(3)
+
+  approvalRequest ApprovalRequest @relation(fields: [approvalRequestId], references: [id], onDelete: Cascade)
+  decidedBy       User            @relation("ApprovalDecider", fields: [decidedById], references: [id], onDelete: Restrict)
+
+  @@unique([approvalRequestId, decidedById])
+}
+
+// ============================================================================
+// 9. RECONCILIATION
+// ============================================================================
+
+model ExternalStatement {
+  id                 String                @id @default(uuid()) @db.Uuid
+  financialAccountId String                @db.Uuid
+  uploadedFileId     String                @db.Uuid
+  sourceType         StatementSourceType
+  fileFormat         StatementFileFormat
+  fileHash           String                @db.VarChar(128)
+  columnMapping      Json?
+  openingBalance     Decimal?              @db.Decimal(19, 4)
+  closingBalance     Decimal?              @db.Decimal(19, 4)
+  importedAt         DateTime?             @db.Timestamptz(3)
+  importedById       String                @db.Uuid
+  status             StatementImportStatus @default(UPLOADED)
+  createdAt          DateTime              @default(now()) @db.Timestamptz(3)
+
+  financialAccount FinancialAccount               @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  uploadedFile     UploadedFile                   @relation(fields: [uploadedFileId], references: [id], onDelete: Restrict)
+  importedBy       User                           @relation("StatementImporter", fields: [importedById], references: [id], onDelete: Restrict)
+  transactions     ExternalStatementTransaction[]
+  sessions         ReconciliationSession[]
+
+  @@unique([financialAccountId, fileHash])
+  @@index([financialAccountId, status])
+}
+
+model ExternalStatementTransaction {
+  id                   String                         @id @default(uuid()) @db.Uuid
+  statementId          String                         @db.Uuid
+  rowNumber            Int
+  transactionDate      DateTime                       @db.Timestamptz(3)
+  reference            String?                        @db.VarChar(160)
+  description          String                         @db.Text
+  amount               Decimal                        @db.Decimal(19, 4)
+  direction            TransactionDirection
+  rawRow               Json
+  isDuplicateFlag      Boolean                        @default(false)
+  reconciliationStatus ExternalTransactionReconStatus @default(UNMATCHED)
+  createdAt            DateTime                       @default(now()) @db.Timestamptz(3)
+
+  statement ExternalStatement     @relation(fields: [statementId], references: [id], onDelete: Cascade)
+  matches   ReconciliationMatch[]
+
+  @@index([statementId, reconciliationStatus])
+  @@index([reference])
+}
+
+model ReconciliationSession {
+  id                     String                      @id @default(uuid()) @db.Uuid
+  financialAccountId     String                      @db.Uuid
+  statementId            String?                     @db.Uuid
+  periodStart            DateTime                    @db.Timestamptz(3)
+  periodEnd              DateTime                    @db.Timestamptz(3)
+  openingExternalBalance Decimal?                    @db.Decimal(19, 4)
+  closingExternalBalance Decimal?                    @db.Decimal(19, 4)
+  status                 ReconciliationSessionStatus @default(NOT_RECONCILED)
+  createdById            String                      @db.Uuid
+  completedById          String?                     @db.Uuid
+  completedAt            DateTime?                   @db.Timestamptz(3)
+  notes                  String?                     @db.Text
+  createdAt              DateTime                    @default(now()) @db.Timestamptz(3)
+  updatedAt              DateTime                    @updatedAt @db.Timestamptz(3)
+
+  financialAccount FinancialAccount      @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  statement        ExternalStatement?    @relation(fields: [statementId], references: [id], onDelete: Restrict)
+  createdBy        User                  @relation("ReconciliationCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  completedBy      User?                 @relation("ReconciliationCompleter", fields: [completedById], references: [id], onDelete: Restrict)
+  matches          ReconciliationMatch[]
+
+  @@index([financialAccountId, status])
+}
+
+model ReconciliationMatch {
+  id                    String                    @id @default(uuid()) @db.Uuid
+  sessionId             String                    @db.Uuid
+  externalTransactionId String                    @db.Uuid
+  internalTransactionId String                    @db.Uuid
+  matchType             ReconciliationMatchType
+  status                ReconciliationMatchStatus @default(SUGGESTED)
+  matchedAmount         Decimal                   @db.Decimal(19, 4)
+  confirmedById         String?                   @db.Uuid
+  confirmedAt           DateTime?                 @db.Timestamptz(3)
+  rejectionReason       String?                   @db.Text
+  createdAt             DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime                  @updatedAt @db.Timestamptz(3)
+
+  session             ReconciliationSession        @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  externalTransaction ExternalStatementTransaction @relation(fields: [externalTransactionId], references: [id], onDelete: Restrict)
+  internalTransaction FinancialTransaction         @relation(fields: [internalTransactionId], references: [id], onDelete: Restrict)
+  confirmedBy         User?                        @relation("MatchConfirmer", fields: [confirmedById], references: [id], onDelete: Restrict)
+
+  @@index([sessionId, status])
+  @@index([externalTransactionId])
+  @@index([internalTransactionId])
+}
+
+// ============================================================================
+// 10. FILES, AUDIT LOGS, NOTIFICATIONS & SYSTEM SETTINGS
+// ============================================================================
+
+model UploadedFile {
+  id                 String          @id @default(uuid()) @db.Uuid
+  groupId            String?         @db.Uuid
+  financialAccountId String?         @db.Uuid
+  uploadedById       String          @db.Uuid
+  originalName       String          @db.VarChar(255)
+  storageProvider    StorageProvider
+  storageKey         String          @unique @db.VarChar(512)
+  mimeType           String          @db.VarChar(128)
+  sizeBytes          Int
+  checksumSha256     String          @db.VarChar(128)
+  isConfidential     Boolean         @default(false)
+  createdAt          DateTime        @default(now()) @db.Timestamptz(3)
+
+  group                  Group?                  @relation(fields: [groupId], references: [id], onDelete: Restrict)
+  financialAccount       FinancialAccount?       @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  uploadedBy             User                    @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+  transactionAttachments TransactionAttachment[]
+  externalStatements     ExternalStatement[]
+
+  @@index([groupId])
+  @@index([financialAccountId])
+}
+
+model AuditLog {
+  id                 String   @id @default(uuid()) @db.Uuid
+  groupId            String?  @db.Uuid
+  financialAccountId String?  @db.Uuid
+  actorUserId        String?  @db.Uuid
+  action             String   @db.VarChar(120)
+  resourceType       String   @db.VarChar(120)
+  resourceId         String?  @db.VarChar(120)
+  previousValues     Json?
+  newValues          Json?
+  metadata           Json?
+  ipAddress          String?  @db.VarChar(64)
+  userAgent          String?  @db.VarChar(512)
+  createdAt          DateTime @default(now()) @db.Timestamptz(3)
+
+  group            Group?            @relation(fields: [groupId], references: [id], onDelete: Restrict)
+  financialAccount FinancialAccount? @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  actor            User?             @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([groupId, createdAt])
+  @@index([financialAccountId, createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([resourceType, resourceId])
+}
+
+model Notification {
+  id                 String    @id @default(uuid()) @db.Uuid
+  userId             String    @db.Uuid
+  groupId            String?   @db.Uuid
+  financialAccountId String?   @db.Uuid
+  type               String    @db.VarChar(80)
+  title              String    @db.VarChar(200)
+  message            String    @db.Text
+  isRead             Boolean   @default(false)
+  readAt             DateTime? @db.Timestamptz(3)
+  metadata           Json?
+  createdAt          DateTime  @default(now()) @db.Timestamptz(3)
+
+  user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  group            Group?            @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  financialAccount FinancialAccount? @relation(fields: [financialAccountId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+}
+
+model SystemSetting {
+  key         String   @id @db.VarChar(120)
+  value       Json
+  description String?  @db.Text
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+}
