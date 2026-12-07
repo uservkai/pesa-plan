@@ -300,7 +300,7 @@ export class WelfareService {
       }),
     ]);
 
-    if (!membership) {
+    if (!membership || membership.status !== 'ACTIVE') {
       throw new BadRequestException('Beneficiary must be an active member of this welfare account.');
     }
 
@@ -387,34 +387,46 @@ export class WelfareService {
     dto: ReviewWelfareRequestDto,
   ) {
     this.ensureActiveWelfareAccount(context);
-    const req = await this.prisma.welfareRequest.findFirst({
-      where: { id: requestId, financialAccountId: accountId },
-      include: { beneficiary: { select: { fullName: true } } },
-    });
-    if (!req) {
-      throw new NotFoundException('Welfare request not found.');
-    }
-    if (req.status !== WelfareRequestStatus.PENDING_APPROVAL) {
-      throw new BadRequestException(`Cannot review welfare request in status ${req.status}.`);
-    }
-
     const acctConfig = await this.prisma.accountConfiguration.findUnique({
       where: { financialAccountId: accountId },
     });
     const rules = this.extractWelfareRules(acctConfig?.customRules, acctConfig?.allowSelfApproval);
-    if (
-      (req.submittedById === actorUserId || req.beneficiaryUserId === actorUserId) &&
-      !rules.allowSelfApproval
-    ) {
-      throw new ForbiddenException('Self-approval is disabled for welfare requests.');
-    }
-
-    const approvedAmount = dto.approvedAmount
-      ? this.parsePositiveDecimal(dto.approvedAmount, 'approvedAmount')
-      : toDecimal(req.requestedAmount.toString());
 
     return this.prisma.$transaction(
       async (tx) => {
+        await this.ledgerService.acquireAccountLock(tx, accountId);
+
+        const req = await tx.welfareRequest.findFirst({
+          where: { id: requestId, financialAccountId: accountId },
+          include: { beneficiary: { select: { fullName: true } } },
+        });
+        if (!req) {
+          throw new NotFoundException('Welfare request not found.');
+        }
+        if (req.status !== WelfareRequestStatus.PENDING_APPROVAL) {
+          throw new BadRequestException(`Cannot review welfare request in status ${req.status}.`);
+        }
+
+        if (
+          (req.submittedById === actorUserId || req.beneficiaryUserId === actorUserId) &&
+          !rules.allowSelfApproval
+        ) {
+          throw new ForbiddenException('Self-approval is disabled for welfare requests.');
+        }
+
+        const approvedAmount = dto.approvedAmount
+          ? this.parsePositiveDecimal(dto.approvedAmount, 'approvedAmount')
+          : toDecimal(req.requestedAmount.toString());
+
+        if (dto.decision === 'APPROVED' && rules.maxAssistanceAmount !== null) {
+          const maxAmt = toDecimal(rules.maxAssistanceAmount);
+          if (approvedAmount.greaterThan(maxAmt)) {
+            throw new BadRequestException(
+              `Approved amount (${formatMoneyString(approvedAmount)}) exceeds maximum welfare limit (${formatMoneyString(maxAmt)}).`,
+            );
+          }
+        }
+
         let expenseId: string | null = null;
         if (dto.decision === 'APPROVED') {
           const expense = await tx.expense.create({
@@ -486,28 +498,35 @@ export class WelfareService {
     dto: DisburseWelfareRequestDto,
   ) {
     this.ensureActiveWelfareAccount(context);
-    const req = await this.prisma.welfareRequest.findFirst({
-      where: { id: requestId, financialAccountId: accountId },
-      include: { beneficiary: { select: { fullName: true } }, expense: true },
-    });
-    if (!req) {
-      throw new NotFoundException('Welfare request not found.');
-    }
-    if (req.status === WelfareRequestStatus.PAID) {
-      throw new ConflictException('Welfare assistance has already been disbursed.');
-    }
-    if (req.status !== WelfareRequestStatus.APPROVED || !req.approvedAmount) {
-      throw new BadRequestException(
-        `Only APPROVED welfare requests can be disbursed (current status: ${req.status}).`,
-      );
-    }
-
-    const amount = toDecimal(req.approvedAmount.toString());
     const paidAt = dto.paidAt ? new Date(dto.paidAt) : new Date();
     const assetCode = this.ledgerService.getAssetCodeForPaymentMethod(dto.paymentMethod);
 
     return this.prisma.$transaction(
       async (tx) => {
+        await this.ledgerService.acquireAccountLock(tx, accountId);
+
+        const req = await tx.welfareRequest.findFirst({
+          where: { id: requestId, financialAccountId: accountId },
+          include: { beneficiary: { select: { fullName: true } }, expense: true },
+        });
+        if (!req) {
+          throw new NotFoundException('Welfare request not found.');
+        }
+        if (
+          req.status === WelfareRequestStatus.PAID ||
+          req.expense?.status === ExpenseStatus.PAID ||
+          req.expense?.paymentTransactionId
+        ) {
+          throw new ConflictException('Welfare assistance has already been disbursed.');
+        }
+        if (req.status !== WelfareRequestStatus.APPROVED || !req.approvedAmount) {
+          throw new BadRequestException(
+            `Only APPROVED welfare requests can be disbursed (current status: ${req.status}).`,
+          );
+        }
+
+        const amount = toDecimal(req.approvedAmount.toString());
+
         const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
           financialAccountId: accountId,
           groupId: context.groupId,

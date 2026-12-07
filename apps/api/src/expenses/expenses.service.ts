@@ -224,47 +224,50 @@ export class ExpensesService {
   ) {
     this.ensureAccountActive(context);
 
-    const expense = await this.prisma.expense.findFirst({
-      where: { id: expenseId, financialAccountId: accountId },
-    });
-    if (!expense) {
-      throw new NotFoundException('Expense not found.');
-    }
-    if (
-      expense.status !== ExpenseStatus.PENDING_APPROVAL &&
-      expense.status !== ExpenseStatus.SUBMITTED
-    ) {
-      throw new BadRequestException(
-        `Expense cannot be decided in status ${expense.status}.`,
-      );
-    }
-
     const rule = await this.getApprovalRule(accountId);
-    if (expense.submittedById === actorUserId && !rule.allowSelfApproval) {
-      throw new ForbiddenException(
-        'Self-approval is disabled: expense submitters cannot approve their own expense.',
-      );
-    }
-
-    const approvalRequest = await this.prisma.approvalRequest.findFirst({
-      where: {
-        financialAccountId: accountId,
-        entityType: ApprovableEntityType.EXPENSE,
-        entityId: expense.id,
-        status: ApprovalRequestStatus.PENDING,
-      },
-      include: { decisions: true },
-    });
-    if (!approvalRequest) {
-      throw new BadRequestException('No pending approval request found for this expense.');
-    }
-
-    if (approvalRequest.decisions.some((d) => d.decidedById === actorUserId)) {
-      throw new ConflictException('You have already recorded a decision for this expense.');
-    }
 
     return this.prisma.$transaction(
       async (tx) => {
+        await this.ledgerService.acquireAccountLock(tx, accountId);
+
+        const expense = await tx.expense.findFirst({
+          where: { id: expenseId, financialAccountId: accountId },
+        });
+        if (!expense) {
+          throw new NotFoundException('Expense not found.');
+        }
+        if (
+          expense.status !== ExpenseStatus.PENDING_APPROVAL &&
+          expense.status !== ExpenseStatus.SUBMITTED
+        ) {
+          throw new BadRequestException(
+            `Expense cannot be decided in status ${expense.status}.`,
+          );
+        }
+
+        if (expense.submittedById === actorUserId && !rule.allowSelfApproval) {
+          throw new ForbiddenException(
+            'Self-approval is disabled: expense submitters cannot approve their own expense.',
+          );
+        }
+
+        const approvalRequest = await tx.approvalRequest.findFirst({
+          where: {
+            financialAccountId: accountId,
+            entityType: ApprovableEntityType.EXPENSE,
+            entityId: expense.id,
+            status: ApprovalRequestStatus.PENDING,
+          },
+          include: { decisions: true },
+        });
+        if (!approvalRequest) {
+          throw new BadRequestException('No pending approval request found for this expense.');
+        }
+
+        if (approvalRequest.decisions.some((d) => d.decidedById === actorUserId)) {
+          throw new ConflictException('You have already recorded a decision for this expense.');
+        }
+
         await tx.approvalDecision.create({
           data: {
             approvalRequestId: approvalRequest.id,
@@ -274,7 +277,7 @@ export class ExpensesService {
           },
         });
 
-        let nextExpenseStatus = expense.status;
+        let nextExpenseStatus: ExpenseStatus = expense.status;
         if (dto.decision === ApprovalDecisionType.REJECTED) {
           nextExpenseStatus = ExpenseStatus.REJECTED;
           await tx.approvalRequest.update({
@@ -344,27 +347,36 @@ export class ExpensesService {
   ) {
     this.ensureAccountActive(context);
 
-    const expense = await this.prisma.expense.findFirst({
-      where: { id: expenseId, financialAccountId: accountId },
-    });
-    if (!expense) {
-      throw new NotFoundException('Expense not found.');
-    }
-    if (expense.status === ExpenseStatus.PAID || expense.paymentTransactionId) {
-      throw new ConflictException('Expense has already been paid.');
-    }
-    if (expense.status !== ExpenseStatus.APPROVED) {
-      throw new BadRequestException(
-        `Only APPROVED expenses can be paid (current status: ${expense.status}).`,
-      );
-    }
-
-    const amount = toDecimal(expense.amount.toString());
     const assetCode = this.ledgerService.getAssetCodeForPaymentMethod(dto.paymentMethod);
     const paidAt = dto.paidAt ? new Date(dto.paidAt) : new Date();
 
     return this.prisma.$transaction(
       async (tx) => {
+        await this.ledgerService.acquireAccountLock(tx, accountId);
+
+        const expense = await tx.expense.findFirst({
+          where: { id: expenseId, financialAccountId: accountId },
+          include: { welfareRequest: { select: { id: true } } },
+        });
+        if (!expense) {
+          throw new NotFoundException('Expense not found.');
+        }
+        if (expense.welfareRequest) {
+          throw new BadRequestException(
+            'Welfare-linked expenses must be disbursed through the Welfare disbursement workflow.',
+          );
+        }
+        if (expense.status === ExpenseStatus.PAID || expense.paymentTransactionId) {
+          throw new ConflictException('Expense has already been paid.');
+        }
+        if (expense.status !== ExpenseStatus.APPROVED) {
+          throw new BadRequestException(
+            `Only APPROVED expenses can be paid (current status: ${expense.status}).`,
+          );
+        }
+
+        const amount = toDecimal(expense.amount.toString());
+
         const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
           financialAccountId: accountId,
           groupId: context.groupId,

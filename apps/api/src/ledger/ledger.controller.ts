@@ -36,6 +36,14 @@ export class LedgerController {
     return this.ledgerService.getAccountLedgerSummary(accountId);
   }
 
+  @Get('accounts/:accountId/ledger/integrity')
+  @UseGuards(AccountPermissionGuard)
+  @RequirePermissions('VIEW_ACCOUNT')
+  @ApiOperation({ summary: 'Verify cross-product ledger and operational financial integrity' })
+  async getIntegrityReport(@Param('accountId', ParseUUIDPipe) accountId: string) {
+    return this.ledgerService.getFinancialIntegrityReport(accountId);
+  }
+
   @Get('accounts/:accountId/ledger-accounts')
   @UseGuards(AccountPermissionGuard)
   @RequirePermissions('VIEW_ACCOUNT')

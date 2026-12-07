@@ -32,6 +32,7 @@ describe('WelfareService', () => {
     getAccountLedgerSummary: jest.Mock;
     getAssetCodeForPaymentMethod: jest.Mock;
     postAutomatedTransactionInTx: jest.Mock;
+    acquireAccountLock: jest.Mock;
   };
   let auditService: { log: jest.Mock };
 
@@ -72,6 +73,7 @@ describe('WelfareService', () => {
       getAccountLedgerSummary: jest.fn().mockResolvedValue({ recordedBalance: '0.00' }),
       getAssetCodeForPaymentMethod: jest.fn().mockReturnValue('1100'),
       postAutomatedTransactionInTx: jest.fn().mockResolvedValue({ id: 'tx-wel-1', transactionNumber: 'TXN-WEL-1' }),
+      acquireAccountLock: jest.fn().mockResolvedValue(undefined),
     };
     auditService = { log: jest.fn().mockResolvedValue(undefined) };
 
@@ -225,6 +227,20 @@ describe('WelfareService', () => {
       service.disburseRequest(accountId, 'wr-1', 'treasurer-1', activeCtx, {
         paymentMethod: PaymentMethod.MPESA,
         paymentReference: 'MPESA-WEL-PAY-2',
+      }),
+    ).rejects.toThrow(ConflictException);
+
+    // Linked expense already paid via expense flow -> blocked
+    prisma.welfareRequest.findFirst.mockResolvedValueOnce({
+      id: 'wr-1',
+      status: WelfareRequestStatus.APPROVED,
+      approvedAmount: new Prisma.Decimal('5000.0000'),
+      expense: { id: 'exp-w-1', status: ExpenseStatus.PAID, paymentTransactionId: 'tx-other' },
+    });
+    await expect(
+      service.disburseRequest(accountId, 'wr-1', 'treasurer-1', activeCtx, {
+        paymentMethod: PaymentMethod.MPESA,
+        paymentReference: 'MPESA-WEL-PAY-3',
       }),
     ).rejects.toThrow(ConflictException);
   });

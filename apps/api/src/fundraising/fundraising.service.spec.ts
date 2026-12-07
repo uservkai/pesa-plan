@@ -26,7 +26,7 @@ describe('FundraisingService', () => {
     financialAccount: { findUnique: jest.Mock; update: jest.Mock };
     fundraisingCampaign: { upsert: jest.Mock };
     pledge: { findMany: jest.Mock; findFirst: jest.Mock; findUnique: jest.Mock; create: jest.Mock; update: jest.Mock };
-    contribution: { findMany: jest.Mock; findFirst: jest.Mock; create: jest.Mock; update: jest.Mock };
+    contribution: { findMany: jest.Mock; findFirst: jest.Mock; findUnique: jest.Mock; create: jest.Mock; update: jest.Mock };
     user: { findUnique: jest.Mock };
     $transaction: jest.Mock;
   };
@@ -34,6 +34,8 @@ describe('FundraisingService', () => {
     getAccountLedgerSummary: jest.Mock;
     getAssetCodeForPaymentMethod: jest.Mock;
     postAutomatedTransactionInTx: jest.Mock;
+    acquireAccountLock: jest.Mock;
+    reverseTransactionInTx: jest.Mock;
     reverseTransaction: jest.Mock;
   };
   let auditService: { log: jest.Mock };
@@ -65,6 +67,7 @@ describe('FundraisingService', () => {
       contribution: {
         findMany: jest.fn(),
         findFirst: jest.fn(),
+        findUnique: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
       },
@@ -75,6 +78,8 @@ describe('FundraisingService', () => {
       getAccountLedgerSummary: jest.fn().mockResolvedValue({ recordedBalance: '0.00' }),
       getAssetCodeForPaymentMethod: jest.fn().mockReturnValue('1100'),
       postAutomatedTransactionInTx: jest.fn().mockResolvedValue({ id: 'tx-1', transactionNumber: 'TXN-1' }),
+      acquireAccountLock: jest.fn().mockResolvedValue(undefined),
+      reverseTransactionInTx: jest.fn().mockResolvedValue({ id: 'tx-rev-1' }),
       reverseTransaction: jest.fn().mockResolvedValue({ id: 'tx-rev-1' }),
     };
     auditService = { log: jest.fn().mockResolvedValue(undefined) };
@@ -192,21 +197,24 @@ describe('FundraisingService', () => {
       status: PledgeStatus.PARTIALLY_FULFILLED,
     });
 
+    prisma.contribution.findUnique.mockResolvedValueOnce({
+      id: 'ct-1',
+      verificationStatus: VerificationStatus.REVERSED,
+    });
+
     const reversed = await service.reverseContribution(accountId, 'ct-1', actorUserId, activeCtx, {
       reason: 'Duplicate entry',
     });
 
     expect(reversed.verificationStatus).toBe(VerificationStatus.REVERSED);
-    expect(ledgerService.reverseTransaction).toHaveBeenCalledWith('tx-1', actorUserId, {
-      reason: 'Duplicate entry',
-    });
-    expect(prisma.pledge.update).toHaveBeenCalledWith({
-      where: { id: 'pl-1' },
-      data: {
-        fulfilledAmount: new Prisma.Decimal('0.0000'),
-        status: PledgeStatus.PENDING,
-      },
-    });
+    expect(ledgerService.reverseTransactionInTx).toHaveBeenCalledWith(
+      prisma,
+      accountId,
+      'tx-1',
+      actorUserId,
+      groupId,
+      'Duplicate entry',
+    );
 
     prisma.contribution.findFirst.mockResolvedValueOnce({
       id: 'ct-1',

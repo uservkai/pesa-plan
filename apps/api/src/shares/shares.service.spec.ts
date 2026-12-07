@@ -33,6 +33,7 @@ describe('SharesService', () => {
     getAccountLedgerSummary: jest.Mock;
     getAssetCodeForPaymentMethod: jest.Mock;
     postAutomatedTransactionInTx: jest.Mock;
+    acquireAccountLock: jest.Mock;
   };
   let auditService: { log: jest.Mock };
 
@@ -67,6 +68,7 @@ describe('SharesService', () => {
       getAccountLedgerSummary: jest.fn().mockResolvedValue({ recordedBalance: '0.00' }),
       getAssetCodeForPaymentMethod: jest.fn().mockReturnValue('1100'),
       postAutomatedTransactionInTx: jest.fn().mockResolvedValue({ id: 'tx-sh-1', transactionNumber: 'TXN-SH-1' }),
+      acquireAccountLock: jest.fn().mockResolvedValue(undefined),
     };
     auditService = { log: jest.fn().mockResolvedValue(undefined) };
 

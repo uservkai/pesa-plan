@@ -208,6 +208,8 @@ export class SharesService {
 
     return this.prisma.$transaction(
       async (tx) => {
+        await this.ledgerService.acquireAccountLock(tx, accountId);
+
         const existingHolding = await tx.memberShareholding.findUnique({
           where: { financialAccountId_userId: { financialAccountId: accountId, userId: targetUserId } },
         });
@@ -343,6 +345,8 @@ export class SharesService {
 
     return this.prisma.$transaction(
       async (tx) => {
+        await this.ledgerService.acquireAccountLock(tx, accountId);
+
         const holding = await tx.memberShareholding.findUnique({
           where: {
             financialAccountId_userId: { financialAccountId: accountId, userId: targetUserId },
@@ -463,6 +467,8 @@ export class SharesService {
 
     return this.prisma.$transaction(
       async (tx) => {
+        await this.ledgerService.acquireAccountLock(tx, accountId);
+
         const [fromHolding, toHolding] = await Promise.all([
           tx.memberShareholding.findUnique({
             where: { financialAccountId_userId: { financialAccountId: accountId, userId: fromUserId } },
@@ -702,34 +708,36 @@ export class SharesService {
   ) {
     this.ensureActiveShareAccount(context);
 
-    const dist = await this.prisma.distribution.findFirst({
-      where: { id: distributionId, financialAccountId: accountId },
-      include: { allocations: true },
-    });
-    if (!dist) {
-      throw new NotFoundException('Distribution not found.');
-    }
-    if (dist.status === DistributionStatus.DISTRIBUTED) {
-      throw new ConflictException('Distribution has already been approved and posted.');
-    }
-    if (dist.status !== DistributionStatus.PENDING_APPROVAL) {
-      throw new BadRequestException(`Cannot approve distribution in status ${dist.status}.`);
-    }
-
     const accountConfig = await this.prisma.accountConfiguration.findUnique({
       where: { financialAccountId: accountId },
     });
-    if (dist.createdById === actorUserId && !accountConfig?.allowSelfApproval) {
-      throw new ForbiddenException(
-        'Self-approval is disabled: distribution creator cannot approve their own distribution.',
-      );
-    }
-
-    const distributedAmount = toDecimal(dist.distributedAmount.toString());
     const assetCode = this.ledgerService.getAssetCodeForPaymentMethod(dto.paymentMethod);
 
     return this.prisma.$transaction(
       async (tx) => {
+        await this.ledgerService.acquireAccountLock(tx, accountId);
+
+        const dist = await tx.distribution.findFirst({
+          where: { id: distributionId, financialAccountId: accountId },
+          include: { allocations: true },
+        });
+        if (!dist) {
+          throw new NotFoundException('Distribution not found.');
+        }
+        if (dist.status === DistributionStatus.DISTRIBUTED) {
+          throw new ConflictException('Distribution has already been approved and posted.');
+        }
+        if (dist.status !== DistributionStatus.PENDING_APPROVAL) {
+          throw new BadRequestException(`Cannot approve distribution in status ${dist.status}.`);
+        }
+        if (dist.createdById === actorUserId && !accountConfig?.allowSelfApproval) {
+          throw new ForbiddenException(
+            'Self-approval is disabled: distribution creator cannot approve their own distribution.',
+          );
+        }
+
+        const distributedAmount = toDecimal(dist.distributedAmount.toString());
+
         const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
           financialAccountId: accountId,
           groupId: context.groupId,

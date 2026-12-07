@@ -16,6 +16,7 @@ import {
   RepaymentAllocationMethod,
   SavingsRecordType,
   TransactionCategory,
+  TransactionStatus,
 } from '@prisma/client';
 import Decimal from 'decimal.js';
 import { AuditService } from '../audit/audit.service';
@@ -69,7 +70,10 @@ export class SavingsLendingService {
     const [acctConfig, records] = await Promise.all([
       this.prisma.accountConfiguration.findUnique({ where: { financialAccountId: accountId } }),
       this.prisma.savingsRecord.findMany({
-        where: { financialAccountId: accountId },
+        where: {
+          financialAccountId: accountId,
+          transaction: { status: TransactionStatus.POSTED },
+        },
         include: {
           user: { select: { id: true, fullName: true, email: true } },
           transaction: { select: { id: true, transactionNumber: true, status: true, transactionDate: true } },
@@ -295,8 +299,14 @@ export class SavingsLendingService {
 
     return this.prisma.$transaction(
       async (tx) => {
+        await this.ledgerService.acquireAccountLock(tx, accountId);
+
         const existingRecords = await tx.savingsRecord.findMany({
-          where: { financialAccountId: accountId, userId: targetUserId },
+          where: {
+            financialAccountId: accountId,
+            userId: targetUserId,
+            transaction: { status: TransactionStatus.POSTED },
+          },
           select: { type: true, amount: true },
         });
         const currentBalance = existingRecords.reduce((acc, r) => {
@@ -549,34 +559,35 @@ export class SavingsLendingService {
     dto: ReviewLoanApplicationDto,
   ) {
     this.ensureAccountActive(context);
-    const app = await this.prisma.loanApplication.findFirst({
-      where: { id: applicationId, financialAccountId: accountId },
-    });
-    if (!app) {
-      throw new NotFoundException('Loan application not found.');
-    }
-    if (app.status !== LoanApplicationStatus.PENDING) {
-      throw new BadRequestException(
-        `Loan application has already been reviewed (status: ${app.status}).`,
-      );
-    }
-
     const accountConfig = await this.prisma.accountConfiguration.findUnique({
       where: { financialAccountId: accountId },
     });
-    if (app.applicantUserId === actorUserId && !accountConfig?.allowSelfApproval) {
-      throw new ForbiddenException('Applicants cannot approve or reject their own loan application.');
-    }
-
     const loanConfig = await this.prisma.loanConfiguration.findUnique({
       where: { financialAccountId: accountId },
     });
-    if (dto.decision === 'APPROVED' && !loanConfig) {
-      throw new BadRequestException('Loan configuration is missing for this account.');
-    }
 
     return this.prisma.$transaction(
       async (tx) => {
+        await this.ledgerService.acquireAccountLock(tx, accountId);
+
+        const app = await tx.loanApplication.findFirst({
+          where: { id: applicationId, financialAccountId: accountId },
+        });
+        if (!app) {
+          throw new NotFoundException('Loan application not found.');
+        }
+        if (app.status !== LoanApplicationStatus.PENDING) {
+          throw new BadRequestException(
+            `Loan application has already been reviewed (status: ${app.status}).`,
+          );
+        }
+        if (app.applicantUserId === actorUserId && !accountConfig?.allowSelfApproval) {
+          throw new ForbiddenException('Applicants cannot approve or reject their own loan application.');
+        }
+        if (dto.decision === 'APPROVED' && !loanConfig) {
+          throw new BadRequestException('Loan configuration is missing for this account.');
+        }
+
         const updatedApp = await tx.loanApplication.update({
           where: { id: app.id },
           data: {
@@ -661,36 +672,39 @@ export class SavingsLendingService {
     dto: DisburseLoanDto,
   ) {
     this.ensureAccountActive(context);
-    const loan = await this.prisma.loan.findFirst({
-      where: { id: loanId, financialAccountId: accountId },
-      include: { application: true },
-    });
-    if (!loan) {
-      throw new NotFoundException('Loan not found.');
-    }
-    if (loan.disbursedAt || loan.disbursementTransactionId) {
-      throw new ConflictException('Loan has already been disbursed.');
-    }
-
     const loanConfig = await this.prisma.loanConfiguration.findUnique({
       where: { financialAccountId: accountId },
     });
-    const principal = toDecimal(loan.principalAmount.toString());
-    const rate = toDecimal(loan.interestRate.toString());
     const disbursedAt = dto.disbursedAt ? new Date(dto.disbursedAt) : new Date();
     const assetCode = this.ledgerService.getAssetCodeForPaymentMethod(dto.paymentMethod);
-    const schedule = this.buildSchedulePreview(
-      principal,
-      rate,
-      loan.application.repaymentMonths,
-      loan.interestMethod,
-      loanConfig?.roundingDecimals ?? 2,
-      disbursedAt,
-    );
-    const finalDueDate = new Date(schedule[schedule.length - 1].dueDate);
 
     return this.prisma.$transaction(
       async (tx) => {
+        await this.ledgerService.acquireAccountLock(tx, accountId);
+
+        const loan = await tx.loan.findFirst({
+          where: { id: loanId, financialAccountId: accountId },
+          include: { application: true },
+        });
+        if (!loan) {
+          throw new NotFoundException('Loan not found.');
+        }
+        if (loan.disbursedAt || loan.disbursementTransactionId) {
+          throw new ConflictException('Loan has already been disbursed.');
+        }
+
+        const principal = toDecimal(loan.principalAmount.toString());
+        const rate = toDecimal(loan.interestRate.toString());
+        const schedule = this.buildSchedulePreview(
+          principal,
+          rate,
+          loan.application.repaymentMonths,
+          loan.interestMethod,
+          loanConfig?.roundingDecimals ?? 2,
+          disbursedAt,
+        );
+        const finalDueDate = new Date(schedule[schedule.length - 1].dueDate);
+
         const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
           financialAccountId: accountId,
           groupId: context.groupId,
@@ -773,34 +787,6 @@ export class SavingsLendingService {
     dto: AssessInterestDto,
   ) {
     this.ensureAccountActive(context);
-    const loan = await this.prisma.loan.findFirst({
-      where: { id: loanId, financialAccountId: accountId },
-    });
-    if (!loan) {
-      throw new NotFoundException('Loan not found.');
-    }
-    if (!loan.disbursedAt) {
-      throw new BadRequestException('Cannot assess interest before loan disbursement.');
-    }
-    if (loan.status === LoanStatus.PAID_OFF) {
-      throw new BadRequestException('Loan is already paid off.');
-    }
-
-    // Simple interest on outstanding principal (never auto-compounds unpaid interest)
-    const principalBase =
-      loan.interestMethod === InterestMethod.FLAT_RATE
-        ? toDecimal(loan.principalAmount.toString())
-        : toDecimal(loan.outstandingPrincipal.toString());
-    const rate = toDecimal(loan.interestRate.toString());
-    const interestAmount = principalBase
-      .times(rate)
-      .div(100)
-      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-
-    if (interestAmount.lessThanOrEqualTo(0)) {
-      throw new BadRequestException('Calculated interest amount is zero.');
-    }
-
     const periodEnd = dto.periodEnd ? new Date(dto.periodEnd) : new Date();
     const periodStart = dto.periodStart
       ? new Date(dto.periodStart)
@@ -808,6 +794,36 @@ export class SavingsLendingService {
 
     return this.prisma.$transaction(
       async (tx) => {
+        await this.ledgerService.acquireAccountLock(tx, accountId);
+
+        const loan = await tx.loan.findFirst({
+          where: { id: loanId, financialAccountId: accountId },
+        });
+        if (!loan) {
+          throw new NotFoundException('Loan not found.');
+        }
+        if (!loan.disbursedAt) {
+          throw new BadRequestException('Cannot assess interest before loan disbursement.');
+        }
+        if (loan.status === LoanStatus.PAID_OFF || loan.status === LoanStatus.WRITTEN_OFF) {
+          throw new BadRequestException(`Cannot assess interest on a ${loan.status} loan.`);
+        }
+
+        // Simple interest on outstanding principal (never auto-compounds unpaid interest)
+        const principalBase =
+          loan.interestMethod === InterestMethod.FLAT_RATE
+            ? toDecimal(loan.principalAmount.toString())
+            : toDecimal(loan.outstandingPrincipal.toString());
+        const rate = toDecimal(loan.interestRate.toString());
+        const interestAmount = principalBase
+          .times(rate)
+          .div(100)
+          .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+        if (interestAmount.lessThanOrEqualTo(0)) {
+          throw new BadRequestException('Calculated interest amount is zero.');
+        }
+
         const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
           financialAccountId: accountId,
           groupId: context.groupId,
@@ -889,64 +905,66 @@ export class SavingsLendingService {
     dto: RecordLoanRepaymentDto,
   ) {
     this.ensureAccountActive(context);
-    const loan = await this.prisma.loan.findFirst({
-      where: { id: loanId, financialAccountId: accountId },
-      include: { schedules: { orderBy: { installmentNumber: 'asc' } } },
-    });
-    if (!loan) {
-      throw new NotFoundException('Loan not found.');
-    }
-    if (!loan.disbursedAt) {
-      throw new BadRequestException('Cannot record repayment on an undisbursed loan.');
-    }
-    if (loan.status === LoanStatus.PAID_OFF) {
-      throw new BadRequestException('Loan is already fully paid off.');
-    }
-
     const amount = this.parsePositiveDecimal(dto.amount, 'Repayment amount');
-    const outstandingInterest = toDecimal(loan.outstandingInterest.toString());
-    const outstandingPrincipal = toDecimal(loan.outstandingPrincipal.toString());
-    const totalOutstanding = outstandingInterest.plus(outstandingPrincipal);
-
     const config = await this.prisma.loanConfiguration.findUnique({
       where: { financialAccountId: accountId },
     });
-    if (config && !config.allowPartialRepayment && amount.lessThan(totalOutstanding)) {
-      throw new BadRequestException('Partial repayments are disabled on this loan account.');
-    }
-    if (amount.greaterThan(totalOutstanding)) {
-      throw new BadRequestException(
-        `Repayment (${formatMoneyString(amount)}) exceeds total outstanding balance (${formatMoneyString(totalOutstanding)}).`,
-      );
-    }
-
-    let allocatedToInterest = new Decimal(0);
-    let allocatedToPrincipal = new Decimal(0);
-
-    if (loan.repaymentAllocation === RepaymentAllocationMethod.INTEREST_FIRST) {
-      allocatedToInterest = Decimal.min(amount, outstandingInterest);
-      allocatedToPrincipal = Decimal.min(
-        amount.minus(allocatedToInterest),
-        outstandingPrincipal,
-      );
-    } else {
-      allocatedToPrincipal = Decimal.min(amount, outstandingPrincipal);
-      allocatedToInterest = Decimal.min(
-        amount.minus(allocatedToPrincipal),
-        outstandingInterest,
-      );
-    }
-
-    const nextInterest = outstandingInterest.minus(allocatedToInterest);
-    const nextPrincipal = outstandingPrincipal.minus(allocatedToPrincipal);
-    const nextStatus =
-      nextInterest.equals(0) && nextPrincipal.equals(0) ? LoanStatus.PAID_OFF : loan.status;
-
     const repaidAt = dto.repaidAt ? new Date(dto.repaidAt) : new Date();
     const assetCode = this.ledgerService.getAssetCodeForPaymentMethod(dto.paymentMethod);
 
     return this.prisma.$transaction(
       async (tx) => {
+        await this.ledgerService.acquireAccountLock(tx, accountId);
+
+        const loan = await tx.loan.findFirst({
+          where: { id: loanId, financialAccountId: accountId },
+          include: { schedules: { orderBy: { installmentNumber: 'asc' } } },
+        });
+        if (!loan) {
+          throw new NotFoundException('Loan not found.');
+        }
+        if (!loan.disbursedAt) {
+          throw new BadRequestException('Cannot record repayment on an undisbursed loan.');
+        }
+        if (loan.status === LoanStatus.PAID_OFF || loan.status === LoanStatus.WRITTEN_OFF) {
+          throw new BadRequestException(`Cannot record repayment on a ${loan.status} loan.`);
+        }
+
+        const outstandingInterest = toDecimal(loan.outstandingInterest.toString());
+        const outstandingPrincipal = toDecimal(loan.outstandingPrincipal.toString());
+        const totalOutstanding = outstandingInterest.plus(outstandingPrincipal);
+
+        if (config && !config.allowPartialRepayment && amount.lessThan(totalOutstanding)) {
+          throw new BadRequestException('Partial repayments are disabled on this loan account.');
+        }
+        if (amount.greaterThan(totalOutstanding)) {
+          throw new BadRequestException(
+            `Repayment (${formatMoneyString(amount)}) exceeds total outstanding balance (${formatMoneyString(totalOutstanding)}).`,
+          );
+        }
+
+        let allocatedToInterest = new Decimal(0);
+        let allocatedToPrincipal = new Decimal(0);
+
+        if (loan.repaymentAllocation === RepaymentAllocationMethod.INTEREST_FIRST) {
+          allocatedToInterest = Decimal.min(amount, outstandingInterest);
+          allocatedToPrincipal = Decimal.min(
+            amount.minus(allocatedToInterest),
+            outstandingPrincipal,
+          );
+        } else {
+          allocatedToPrincipal = Decimal.min(amount, outstandingPrincipal);
+          allocatedToInterest = Decimal.min(
+            amount.minus(allocatedToPrincipal),
+            outstandingInterest,
+          );
+        }
+
+        const nextInterest = outstandingInterest.minus(allocatedToInterest);
+        const nextPrincipal = outstandingPrincipal.minus(allocatedToPrincipal);
+        const nextStatus =
+          nextInterest.equals(0) && nextPrincipal.equals(0) ? LoanStatus.PAID_OFF : loan.status;
+
         const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
           financialAccountId: accountId,
           groupId: context.groupId,

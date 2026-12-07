@@ -336,25 +336,27 @@ export class FundraisingService {
     actorUserId: string,
     context: ActiveAccountContext,
   ) {
-    const pledge = await this.prisma.pledge.findFirst({
-      where: { id: pledgeId, financialAccountId: accountId },
-    });
-    if (!pledge) {
-      throw new NotFoundException('Pledge not found.');
-    }
-    const isOwner = pledge.memberUserId === actorUserId || pledge.createdById === actorUserId;
-    if (!isOwner && !context.permissions.includes('MANAGE_TRANSACTIONS')) {
-      throw new ForbiddenException('You do not have permission to cancel this pledge.');
-    }
-    if (pledge.status === PledgeStatus.CANCELLED) {
-      return pledge;
-    }
-    if (toDecimal(pledge.fulfilledAmount.toString()).greaterThan(0)) {
-      throw new BadRequestException('Cannot cancel a pledge that already has contributions.');
-    }
-
     return this.prisma.$transaction(
       async (tx) => {
+        await this.ledgerService.acquireAccountLock(tx, accountId);
+
+        const pledge = await tx.pledge.findFirst({
+          where: { id: pledgeId, financialAccountId: accountId },
+        });
+        if (!pledge) {
+          throw new NotFoundException('Pledge not found.');
+        }
+        const isOwner = pledge.memberUserId === actorUserId || pledge.createdById === actorUserId;
+        if (!isOwner && !context.permissions.includes('MANAGE_TRANSACTIONS')) {
+          throw new ForbiddenException('You do not have permission to cancel this pledge.');
+        }
+        if (pledge.status === PledgeStatus.CANCELLED) {
+          return pledge;
+        }
+        if (toDecimal(pledge.fulfilledAmount.toString()).greaterThan(0)) {
+          throw new BadRequestException('Cannot cancel a pledge that already has contributions.');
+        }
+
         const updated = await tx.pledge.update({
           where: { id: pledge.id },
           data: { status: PledgeStatus.CANCELLED },
@@ -433,6 +435,8 @@ export class FundraisingService {
 
     return this.prisma.$transaction(
       async (tx) => {
+        await this.ledgerService.acquireAccountLock(tx, accountId);
+
         let pledge = null;
         if (dto.pledgeId) {
           pledge = await tx.pledge.findFirst({
@@ -550,56 +554,35 @@ export class FundraisingService {
   ) {
     this.ensureAccountActive(context);
 
-    const contribution = await this.prisma.contribution.findFirst({
-      where: { id: contributionId, financialAccountId: accountId },
-    });
-    if (!contribution) {
-      throw new NotFoundException('Contribution not found.');
-    }
-    if (contribution.verificationStatus === VerificationStatus.REVERSED) {
-      throw new ConflictException('Contribution has already been reversed.');
-    }
-    if (!contribution.transactionId) {
-      throw new BadRequestException('Contribution has no linked ledger transaction.');
-    }
-
-    const reversalTx = await this.ledgerService.reverseTransaction(
-      contribution.transactionId,
-      actorUserId,
-      { reason: dto.reason },
-    );
-
     return this.prisma.$transaction(
       async (tx) => {
-        const updated = await tx.contribution.update({
-          where: { id: contribution.id },
-          data: { verificationStatus: VerificationStatus.REVERSED },
+        await this.ledgerService.acquireAccountLock(tx, accountId);
+
+        const contribution = await tx.contribution.findFirst({
+          where: { id: contributionId, financialAccountId: accountId },
         });
-
-        if (contribution.pledgeId) {
-          const pledge = await tx.pledge.findUnique({ where: { id: contribution.pledgeId } });
-          if (pledge && pledge.status !== PledgeStatus.CANCELLED) {
-            const contribAmt = toDecimal(contribution.amount.toString());
-            const nextFulfilled = Decimal.max(
-              0,
-              toDecimal(pledge.fulfilledAmount.toString()).minus(contribAmt),
-            );
-            const pledgeAmt = toDecimal(pledge.amount.toString());
-            const nextStatus = nextFulfilled.equals(0)
-              ? PledgeStatus.PENDING
-              : nextFulfilled.greaterThanOrEqualTo(pledgeAmt)
-                ? PledgeStatus.FULFILLED
-                : PledgeStatus.PARTIALLY_FULFILLED;
-
-            await tx.pledge.update({
-              where: { id: pledge.id },
-              data: {
-                fulfilledAmount: new Prisma.Decimal(nextFulfilled.toFixed(4)),
-                status: nextStatus,
-              },
-            });
-          }
+        if (!contribution) {
+          throw new NotFoundException('Contribution not found.');
         }
+        if (contribution.verificationStatus === VerificationStatus.REVERSED) {
+          throw new ConflictException('Contribution has already been reversed.');
+        }
+        if (!contribution.transactionId) {
+          throw new BadRequestException('Contribution has no linked ledger transaction.');
+        }
+
+        const reversalTx = await this.ledgerService.reverseTransactionInTx(
+          tx,
+          accountId,
+          contribution.transactionId,
+          actorUserId,
+          context.groupId,
+          dto.reason,
+        );
+
+        const updated = await tx.contribution.findUnique({
+          where: { id: contribution.id },
+        });
 
         await this.auditService.log(
           {
@@ -617,7 +600,7 @@ export class FundraisingService {
           tx,
         );
 
-        return updated;
+        return updated ?? { ...contribution, verificationStatus: VerificationStatus.REVERSED };
       },
       { maxWait: 10000, timeout: 20000 },
     );

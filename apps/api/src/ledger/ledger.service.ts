@@ -8,12 +8,19 @@ import {
 } from '@nestjs/common';
 import {
   AccountStatus,
+  ExpenseStatus,
   LedgerAccountCategory,
+  LoanStatus,
   NormalBalance,
   PaymentMethod,
+  PledgeStatus,
   Prisma,
+  ReconciliationSessionStatus,
+  ShareTransactionType,
   TransactionCategory,
   TransactionStatus,
+  VerificationStatus,
+  WelfareRequestStatus,
 } from '@prisma/client';
 import Decimal from 'decimal.js';
 import { AuditService } from '../audit/audit.service';
@@ -409,22 +416,36 @@ export class LedgerService {
       existing.financialAccountId,
       actorUserId,
     );
-    if (
-      !accountContext ||
-      (!accountContext.permissions.includes('RECORD_TRANSACTION') &&
-        !accountContext.permissions.includes('EDIT_OWN_UNPOSTED_TRANSACTION'))
-    ) {
+    if (!accountContext) {
+      throw new ForbiddenException('You do not have permission to submit this transaction.');
+    }
+    const hasRecordPerm = accountContext.permissions.includes('RECORD_TRANSACTION');
+    const hasEditOwnPerm = accountContext.permissions.includes('EDIT_OWN_UNPOSTED_TRANSACTION');
+    if (!hasRecordPerm && (!hasEditOwnPerm || existing.recordedById !== actorUserId)) {
       throw new ForbiddenException('You do not have permission to submit this transaction.');
     }
 
-    if (existing.status !== TransactionStatus.DRAFT) {
+    if (accountContext.accountStatus !== AccountStatus.ACTIVE) {
       throw new BadRequestException(
-        `Only DRAFT transactions can be submitted (current status: ${existing.status}).`,
+        `Cannot submit transactions on an account with status ${accountContext.accountStatus}.`,
       );
     }
 
     await this.prisma.$transaction(
       async (tx) => {
+        await this.acquireAccountLock(tx, existing.financialAccountId);
+        const current = await tx.financialTransaction.findUnique({
+          where: { id: existing.id },
+        });
+        if (!current) {
+          throw new NotFoundException('Transaction not found.');
+        }
+        if (current.status !== TransactionStatus.DRAFT) {
+          throw new BadRequestException(
+            `Only DRAFT transactions can be submitted (current status: ${current.status}).`,
+          );
+        }
+
         await tx.financialTransaction.update({
           where: { id: existing.id },
           data: { status: TransactionStatus.SUBMITTED },
@@ -555,6 +576,15 @@ export class LedgerService {
     return this.loadTransactionDetails(postedId);
   }
 
+  async acquireAccountLock(
+    tx: Prisma.TransactionClient,
+    financialAccountId: string,
+  ): Promise<void> {
+    if (typeof (tx as { $executeRaw?: unknown }).$executeRaw === 'function') {
+      await tx.$executeRaw`SELECT id FROM "FinancialAccount" WHERE id = ${financialAccountId}::uuid FOR UPDATE`;
+    }
+  }
+
   async reverseTransaction(
     transactionId: string,
     actorUserId: string,
@@ -562,12 +592,6 @@ export class LedgerService {
   ) {
     const existing = await this.prisma.financialTransaction.findUnique({
       where: { id: transactionId },
-      include: {
-        journalEntries: {
-          where: { isReversal: false },
-          include: { lines: true },
-        },
-      },
     });
 
     if (!existing) {
@@ -592,109 +616,435 @@ export class LedgerService {
 
     const reversalTxId = await this.prisma.$transaction(
       async (tx) => {
-        await tx.$executeRaw`SELECT id FROM "FinancialAccount" WHERE id = ${existing.financialAccountId}::uuid FOR UPDATE`;
-
-        const current = await tx.financialTransaction.findUnique({
-          where: { id: existing.id },
-        });
-        if (!current) {
-          throw new NotFoundException('Transaction not found.');
-        }
-        if (current.status === TransactionStatus.REVERSED) {
-          throw new ConflictException('This transaction has already been reversed.');
-        }
-        if (current.status !== TransactionStatus.POSTED) {
-          throw new BadRequestException(
-            'Only POSTED transactions can be reversed.',
-          );
-        }
-
-        const originalEntry = existing.journalEntries[0];
-        if (!originalEntry || originalEntry.lines.length < 2) {
-          throw new BadRequestException('Original posted journal entry is missing.');
-        }
-
-        const now = new Date();
-        const reversalTxNumber = this.generateCode('REV');
-        const reason = dto.reason.trim();
-
-        const reversalTx = await tx.financialTransaction.create({
-          data: {
-            financialAccountId: current.financialAccountId,
-            transactionNumber: reversalTxNumber,
-            category: TransactionCategory.REVERSAL,
-            status: TransactionStatus.POSTED,
-            amount: current.amount,
-            currency: current.currency,
-            paymentMethod: current.paymentMethod,
-            externalReference: current.externalReference,
-            description: `Reversal of ${current.transactionNumber}: ${reason}`,
-            transactionDate: now,
-            recordedById: actorUserId,
-            approvedById: actorUserId,
-            postedAt: now,
-            reversalOfId: current.id,
-            reversalReason: reason,
-          },
-        });
-
-        const reversingEntry = await tx.journalEntry.create({
-          data: {
-            financialAccountId: current.financialAccountId,
-            transactionId: reversalTx.id,
-            entryNumber: this.generateCode('JRN'),
-            description: `Reversal of ${originalEntry.entryNumber}: ${reason}`,
-            postedAt: now,
-            postedById: actorUserId,
-            isReversal: true,
-            reversedEntryId: originalEntry.id,
-            lines: {
-              create: originalEntry.lines.map((line) => ({
-                ledgerAccountId: line.ledgerAccountId,
-                debitAmount: line.creditAmount,
-                creditAmount: line.debitAmount,
-                currency: line.currency,
-                memo: line.memo ? `Reversal: ${line.memo}` : 'Reversal entry',
-              })),
-            },
-          },
-        });
-
-        await tx.financialTransaction.update({
-          where: { id: current.id },
-          data: {
-            status: TransactionStatus.REVERSED,
-            reversedById: actorUserId,
-            reversedAt: now,
-            reversalReason: reason,
-          },
-        });
-
-        await this.auditService.log(
-          {
-            actorUserId,
-            groupId: accountContext.groupId,
-            financialAccountId: current.financialAccountId,
-            action: 'TRANSACTION_REVERSED',
-            resourceType: 'FinancialTransaction',
-            resourceId: current.id,
-            previousValues: { status: TransactionStatus.POSTED },
-            newValues: {
-              status: TransactionStatus.REVERSED,
-              reversalTransactionId: reversalTx.id,
-              reversingEntryNumber: reversingEntry.entryNumber,
-              reason,
-            },
-          },
+        const reversal = await this.reverseTransactionInTx(
           tx,
+          existing.financialAccountId,
+          existing.id,
+          actorUserId,
+          accountContext.groupId,
+          dto.reason,
         );
-
-        return reversalTx.id;
+        return reversal.id;
       },
       { maxWait: 10000, timeout: 20000 },
     );
 
     return this.loadTransactionDetails(reversalTxId);
+  }
+
+  async reverseTransactionInTx(
+    tx: Prisma.TransactionClient,
+    financialAccountId: string,
+    transactionId: string,
+    actorUserId: string,
+    groupId: string,
+    rawReason: string,
+  ) {
+    await this.acquireAccountLock(tx, financialAccountId);
+
+    const current = await tx.financialTransaction.findUnique({
+      where: { id: transactionId },
+      include: {
+        journalEntries: {
+          where: { isReversal: false },
+          include: { lines: true },
+        },
+      },
+    });
+    if (!current || current.financialAccountId !== financialAccountId) {
+      throw new NotFoundException('Transaction not found.');
+    }
+    if (current.status === TransactionStatus.REVERSED) {
+      throw new ConflictException('This transaction has already been reversed.');
+    }
+    if (current.category === TransactionCategory.REVERSAL) {
+      throw new BadRequestException('A reversal transaction cannot itself be reversed.');
+    }
+    if (current.status !== TransactionStatus.POSTED) {
+      throw new BadRequestException('Only POSTED transactions can be reversed.');
+    }
+
+    const originalEntry = current.journalEntries[0];
+    if (!originalEntry || originalEntry.lines.length < 2) {
+      throw new BadRequestException('Original posted journal entry is missing.');
+    }
+
+    const now = new Date();
+    const reversalTxNumber = this.generateCode('REV');
+    const reason = rawReason.trim();
+
+    const reversalTx = await tx.financialTransaction.create({
+      data: {
+        financialAccountId: current.financialAccountId,
+        transactionNumber: reversalTxNumber,
+        category: TransactionCategory.REVERSAL,
+        status: TransactionStatus.POSTED,
+        amount: current.amount,
+        currency: current.currency,
+        paymentMethod: current.paymentMethod,
+        externalReference: current.externalReference,
+        description: `Reversal of ${current.transactionNumber}: ${reason}`,
+        transactionDate: now,
+        recordedById: actorUserId,
+        approvedById: actorUserId,
+        postedAt: now,
+        reversalOfId: current.id,
+        reversalReason: reason,
+      },
+    });
+
+    const reversingEntry = await tx.journalEntry.create({
+      data: {
+        financialAccountId: current.financialAccountId,
+        transactionId: reversalTx.id,
+        entryNumber: this.generateCode('JRN'),
+        description: `Reversal of ${originalEntry.entryNumber}: ${reason}`,
+        postedAt: now,
+        postedById: actorUserId,
+        isReversal: true,
+        reversedEntryId: originalEntry.id,
+        lines: {
+          create: originalEntry.lines.map((line) => ({
+            ledgerAccountId: line.ledgerAccountId,
+            debitAmount: line.creditAmount,
+            creditAmount: line.debitAmount,
+            currency: line.currency,
+            memo: line.memo ? `Reversal: ${line.memo}` : 'Reversal entry',
+          })),
+        },
+      },
+    });
+
+    await tx.financialTransaction.update({
+      where: { id: current.id },
+      data: {
+        status: TransactionStatus.REVERSED,
+        reversedById: actorUserId,
+        reversedAt: now,
+        reversalReason: reason,
+      },
+    });
+
+    await this.syncOperationalRecordsOnReversal(tx, current.id);
+
+    await this.auditService.log(
+      {
+        actorUserId,
+        groupId,
+        financialAccountId: current.financialAccountId,
+        action: 'TRANSACTION_REVERSED',
+        resourceType: 'FinancialTransaction',
+        resourceId: current.id,
+        previousValues: { status: TransactionStatus.POSTED },
+        newValues: {
+          status: TransactionStatus.REVERSED,
+          reversalTransactionId: reversalTx.id,
+          reversingEntryNumber: reversingEntry.entryNumber,
+          reason,
+        },
+      },
+      tx,
+    );
+
+    return reversalTx;
+  }
+
+  private async syncOperationalRecordsOnReversal(
+    tx: Prisma.TransactionClient,
+    reversedTransactionId: string,
+  ): Promise<void> {
+    // 1. Fundraising Contribution + Pledge rollback
+    if (tx.contribution && typeof tx.contribution.findFirst === 'function') {
+      const contribution = await tx.contribution.findFirst({
+        where: { transactionId: reversedTransactionId },
+      });
+      if (contribution && contribution.verificationStatus !== VerificationStatus.REVERSED) {
+        await tx.contribution.update({
+          where: { id: contribution.id },
+          data: { verificationStatus: VerificationStatus.REVERSED },
+        });
+        if (contribution.pledgeId && tx.pledge) {
+          const pledge = await tx.pledge.findUnique({ where: { id: contribution.pledgeId } });
+          if (pledge) {
+            const nextFulfilled = Decimal.max(
+              new Decimal(0),
+              toDecimal(pledge.fulfilledAmount.toString()).minus(
+                toDecimal(contribution.amount.toString()),
+              ),
+            );
+            const target = toDecimal(pledge.amount.toString());
+            const nextStatus = nextFulfilled.lessThanOrEqualTo(0)
+              ? PledgeStatus.PENDING
+              : nextFulfilled.greaterThanOrEqualTo(target)
+                ? PledgeStatus.FULFILLED
+                : PledgeStatus.PARTIALLY_FULFILLED;
+            await tx.pledge.update({
+              where: { id: pledge.id },
+              data: {
+                fulfilledAmount: new Prisma.Decimal(nextFulfilled.toFixed(4)),
+                status: nextStatus,
+              },
+            });
+          }
+        }
+      }
+    }
+
+    // 2. Expense payment rollback (and linked WelfareRequest if any)
+    if (tx.expense && typeof tx.expense.findFirst === 'function') {
+      const expense = await tx.expense.findFirst({
+        where: { paymentTransactionId: reversedTransactionId },
+      });
+      if (expense && expense.status === ExpenseStatus.PAID) {
+        await tx.expense.update({
+          where: { id: expense.id },
+          data: {
+            status: ExpenseStatus.APPROVED,
+            paymentTransactionId: null,
+            paidAt: null,
+          },
+        });
+        if (tx.welfareRequest && typeof tx.welfareRequest.findFirst === 'function') {
+          const welfareReq = await tx.welfareRequest.findFirst({
+            where: { expenseId: expense.id },
+          });
+          if (welfareReq && welfareReq.status === WelfareRequestStatus.PAID) {
+            await tx.welfareRequest.update({
+              where: { id: welfareReq.id },
+              data: { status: WelfareRequestStatus.APPROVED },
+            });
+          }
+        }
+      }
+    }
+
+    // 4. Share purchase/redemption rollback + Distribution rollback
+    if (tx.shareTransaction && typeof tx.shareTransaction.findFirst === 'function') {
+      const shareTx = await tx.shareTransaction.findFirst({
+        where: { transactionId: reversedTransactionId },
+      });
+      if (shareTx && tx.memberShareholding) {
+        const holding = await tx.memberShareholding.findUnique({
+          where: {
+            financialAccountId_userId: {
+              financialAccountId: shareTx.financialAccountId,
+              userId: shareTx.userId,
+            },
+          },
+        });
+        if (holding) {
+          const deltaShares = toDecimal(shareTx.shares.toString());
+          const deltaVal = toDecimal(shareTx.totalAmount.toString());
+          const isPurchase =
+            shareTx.type === ShareTransactionType.PURCHASE ||
+            shareTx.type === ShareTransactionType.ADDITIONAL_PURCHASE;
+          const nextShares = isPurchase
+            ? Decimal.max(new Decimal(0), toDecimal(holding.totalShares.toString()).minus(deltaShares))
+            : toDecimal(holding.totalShares.toString()).plus(deltaShares);
+          const nextVal = isPurchase
+            ? Decimal.max(new Decimal(0), toDecimal(holding.totalValue.toString()).minus(deltaVal))
+            : toDecimal(holding.totalValue.toString()).plus(deltaVal);
+          await tx.memberShareholding.update({
+            where: { id: holding.id },
+            data: {
+              totalShares: new Prisma.Decimal(nextShares.toFixed(4)),
+              totalValue: new Prisma.Decimal(nextVal.toFixed(4)),
+            },
+          });
+        }
+      }
+    }
+    // 5. Savings & Lending rollback (Disbursement, InterestAssessment, LoanRepayment)
+    if (tx.loan && typeof tx.loan.findFirst === 'function') {
+      const disbursedLoan = await tx.loan.findFirst({
+        where: { disbursementTransactionId: reversedTransactionId },
+      });
+      if (disbursedLoan) {
+        await tx.loan.update({
+          where: { id: disbursedLoan.id },
+          data: {
+            disbursementTransactionId: null,
+            disbursedAt: null,
+          },
+        });
+      }
+    }
+    if (tx.interestAssessment && typeof tx.interestAssessment.findFirst === 'function') {
+      const assessment = await tx.interestAssessment.findFirst({
+        where: { transactionId: reversedTransactionId },
+      });
+      if (assessment && tx.loan) {
+        const loan = await tx.loan.findUnique({ where: { id: assessment.loanId } });
+        if (loan) {
+          const nextInterest = Decimal.max(
+            new Decimal(0),
+            toDecimal(loan.outstandingInterest.toString()).minus(
+              toDecimal(assessment.interestAmount.toString()),
+            ),
+          );
+          await tx.loan.update({
+            where: { id: loan.id },
+            data: {
+              outstandingInterest: new Prisma.Decimal(nextInterest.toFixed(4)),
+            },
+          });
+        }
+      }
+    }
+    if (tx.loanRepayment && typeof tx.loanRepayment.findFirst === 'function') {
+      const repayment = await tx.loanRepayment.findFirst({
+        where: { transactionId: reversedTransactionId },
+      });
+      if (repayment && tx.loan) {
+        const loan = await tx.loan.findUnique({ where: { id: repayment.loanId } });
+        if (loan) {
+          const nextPrincipal = toDecimal(loan.outstandingPrincipal.toString()).plus(
+            toDecimal(repayment.allocatedToPrincipal.toString()),
+          );
+          const nextInterest = toDecimal(loan.outstandingInterest.toString()).plus(
+            toDecimal(repayment.allocatedToInterest.toString()),
+          );
+          await tx.loan.update({
+            where: { id: loan.id },
+            data: {
+              outstandingPrincipal: new Prisma.Decimal(nextPrincipal.toFixed(4)),
+              outstandingInterest: new Prisma.Decimal(nextInterest.toFixed(4)),
+              status:
+                loan.status === LoanStatus.PAID_OFF ? LoanStatus.ACTIVE : loan.status,
+            },
+          });
+        }
+      }
+    }
+  }
+
+  async getFinancialIntegrityReport(financialAccountId: string) {
+    const ledgerSummary = await this.getAccountLedgerSummary(financialAccountId);
+    const issues: Array<{
+      severity: 'ERROR' | 'WARNING' | 'INFO';
+      code: string;
+      message: string;
+      resourceType?: string;
+      resourceId?: string;
+    }> = [];
+
+    if (!ledgerSummary.isBalanced) {
+      issues.push({
+        severity: 'ERROR',
+        code: 'UNBALANCED_LEDGER',
+        message: `Trial balance mismatch: total debits (${ledgerSummary.totalDebits}) != total credits (${ledgerSummary.totalCredits}).`,
+        resourceType: 'FinancialAccount',
+        resourceId: financialAccountId,
+      });
+    }
+
+    const [
+      unpostedCount,
+      unreconciledCount,
+      openReconDiscrepancies,
+      paidExpensesMissingTx,
+      paidWelfareMissingTx,
+      reversedContributionsNotSynced,
+    ] = await Promise.all([
+      this.prisma.financialTransaction.count({
+        where: {
+          financialAccountId,
+          status: { in: [TransactionStatus.DRAFT, TransactionStatus.SUBMITTED] },
+        },
+      }),
+      this.prisma.financialTransaction.count({
+        where: {
+          financialAccountId,
+          status: TransactionStatus.POSTED,
+          verificationStatus: VerificationStatus.RECORDED,
+        },
+      }),
+      this.prisma.reconciliationSession.count({
+        where: {
+          financialAccountId,
+          status: ReconciliationSessionStatus.DISCREPANCY_DETECTED,
+        },
+      }),
+      this.prisma.expense.count({
+        where: {
+          financialAccountId,
+          status: ExpenseStatus.PAID,
+          paymentTransactionId: null,
+        },
+      }),
+      this.prisma.welfareRequest.count({
+        where: {
+          financialAccountId,
+          status: WelfareRequestStatus.PAID,
+          OR: [{ expenseId: null }, { expense: { paymentTransactionId: null } }],
+        },
+      }),
+      this.prisma.contribution.count({
+        where: {
+          financialAccountId,
+          verificationStatus: { not: VerificationStatus.REVERSED },
+          transaction: { status: TransactionStatus.REVERSED },
+        },
+      }),
+    ]);
+
+    if (paidExpensesMissingTx > 0) {
+      issues.push({
+        severity: 'ERROR',
+        code: 'PAID_EXPENSE_MISSING_LEDGER_TX',
+        message: `${paidExpensesMissingTx} paid expense(s) are missing a linked ledger payment transaction.`,
+      });
+    }
+    if (paidWelfareMissingTx > 0) {
+      issues.push({
+        severity: 'ERROR',
+        code: 'PAID_WELFARE_MISSING_LEDGER_TX',
+        message: `${paidWelfareMissingTx} paid welfare request(s) are missing a linked ledger payout transaction.`,
+      });
+    }
+    if (reversedContributionsNotSynced > 0) {
+      issues.push({
+        severity: 'ERROR',
+        code: 'REVERSED_CONTRIBUTION_DESYNC',
+        message: `${reversedContributionsNotSynced} contribution(s) have a REVERSED ledger transaction but operational status is not REVERSED.`,
+      });
+    }
+    if (openReconDiscrepancies > 0) {
+      issues.push({
+        severity: 'WARNING',
+        code: 'OPEN_RECONCILIATION_DISCREPANCIES',
+        message: `${openReconDiscrepancies} reconciliation session(s) have unresolved discrepancies.`,
+      });
+    }
+    if (unpostedCount > 0) {
+      issues.push({
+        severity: 'INFO',
+        code: 'UNPOSTED_TRANSACTIONS',
+        message: `${unpostedCount} draft/submitted transaction(s) are awaiting posting.`,
+      });
+    }
+    if (unreconciledCount > 0) {
+      issues.push({
+        severity: 'INFO',
+        code: 'AWAITING_EXTERNAL_RECONCILIATION',
+        message: `${unreconciledCount} posted transaction(s) are awaiting external statement reconciliation.`,
+      });
+    }
+
+    return {
+      isHealthy: !issues.some((i) => i.severity === 'ERROR'),
+      recordedBalance: ledgerSummary.recordedBalance,
+      isLedgerBalanced: ledgerSummary.isBalanced,
+      summary: {
+        unpostedCount,
+        unreconciledCount,
+        openReconDiscrepancies,
+        paidExpensesMissingTx,
+        paidWelfareMissingTx,
+        reversedContributionsNotSynced,
+      },
+      issues,
+    };
   }
 
   async listTransactions(financialAccountId: string) {

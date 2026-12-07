@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import {
   AccountStatus,
   AccountType,
@@ -33,6 +33,7 @@ describe('ExpensesService', () => {
   let ledgerService: {
     getAssetCodeForPaymentMethod: jest.Mock;
     postAutomatedTransactionInTx: jest.Mock;
+    acquireAccountLock: jest.Mock;
   };
   let auditService: { log: jest.Mock };
 
@@ -72,6 +73,7 @@ describe('ExpensesService', () => {
     ledgerService = {
       getAssetCodeForPaymentMethod: jest.fn().mockReturnValue('1100'),
       postAutomatedTransactionInTx: jest.fn().mockResolvedValue({ id: 'tx-exp-1', transactionNumber: 'TXN-EXP-1' }),
+      acquireAccountLock: jest.fn().mockResolvedValue(undefined),
     };
     auditService = { log: jest.fn().mockResolvedValue(undefined) };
 
@@ -202,5 +204,22 @@ describe('ExpensesService', () => {
         paymentReference: 'MPESA-PAY-002',
       }),
     ).rejects.toThrow(ConflictException);
+  });
+
+  it('blocks direct expense payment for welfare-linked expenses to prevent double-payout bypass', async () => {
+    prisma.expense.findFirst.mockResolvedValueOnce({
+      id: 'exp-welfare',
+      status: ExpenseStatus.APPROVED,
+      paymentTransactionId: null,
+      welfareRequest: { id: 'wr-1' },
+    });
+
+    await expect(
+      service.payExpense(accountId, 'exp-welfare', 'treasurer-1', activeCtx, {
+        paymentMethod: PaymentMethod.MPESA,
+        paymentReference: 'MPESA-BYPASS',
+      }),
+    ).rejects.toThrow(BadRequestException);
+    expect(ledgerService.postAutomatedTransactionInTx).not.toHaveBeenCalled();
   });
 });

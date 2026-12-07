@@ -27,6 +27,7 @@ describe('LedgerService', () => {
       create: jest.Mock;
       update: jest.Mock;
       findMany: jest.Mock;
+      count: jest.Mock;
     };
     transactionReference: { create: jest.Mock };
     $executeRaw: jest.Mock;
@@ -64,6 +65,7 @@ describe('LedgerService', () => {
         create: jest.fn(),
         update: jest.fn(),
         findMany: jest.fn(),
+        count: jest.fn(),
       },
       transactionReference: { create: jest.fn() },
       $executeRaw: jest.fn().mockResolvedValue(1),
@@ -203,6 +205,17 @@ describe('LedgerService', () => {
         amount: new Prisma.Decimal('1000.0000'),
         currency: 'KES',
         status: TransactionStatus.POSTED,
+        journalEntries: [
+          {
+            id: 'je-1',
+            entryNumber: 'JRN-1',
+            isReversal: false,
+            lines: [
+              { ledgerAccountId: cashId, debitAmount: new Prisma.Decimal('1000'), creditAmount: new Prisma.Decimal('0'), currency: 'KES', memo: null },
+              { ledgerAccountId: incomeId, debitAmount: new Prisma.Decimal('0'), creditAmount: new Prisma.Decimal('1000'), currency: 'KES', memo: null },
+            ],
+          },
+        ],
       })
       .mockResolvedValueOnce({
         id: 'tx-rev',
@@ -274,6 +287,13 @@ describe('LedgerService', () => {
       .mockResolvedValueOnce({
         id: 'tx-draft',
         financialAccountId: accountId,
+        recordedById: 'user-1',
+        status: TransactionStatus.DRAFT,
+      })
+      .mockResolvedValueOnce({
+        id: 'tx-draft',
+        financialAccountId: accountId,
+        recordedById: 'user-1',
         status: TransactionStatus.DRAFT,
       })
       .mockResolvedValueOnce({
@@ -356,6 +376,7 @@ describe('LedgerService', () => {
       })
       .mockResolvedValueOnce({
         id: 'tx-rev',
+        financialAccountId: accountId,
         status: TransactionStatus.REVERSED,
       });
 
@@ -431,5 +452,70 @@ describe('LedgerService', () => {
         ],
       }),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('prevents reversing a REVERSAL transaction and enforces ownership on EDIT_OWN_UNPOSTED_TRANSACTION', async () => {
+    prisma.financialTransaction.findUnique
+      .mockResolvedValueOnce({
+        id: 'tx-rev-1',
+        financialAccountId: accountId,
+        category: TransactionCategory.REVERSAL,
+        status: TransactionStatus.POSTED,
+      })
+      .mockResolvedValueOnce({
+        id: 'tx-rev-1',
+        financialAccountId: accountId,
+        category: TransactionCategory.REVERSAL,
+        status: TransactionStatus.POSTED,
+        journalEntries: [{ id: 'je-rev', lines: [{}, {}] }],
+      });
+
+    await expect(
+      service.reverseTransaction('tx-rev-1', 'user-1', { reason: 'Cannot reverse reversal' }),
+    ).rejects.toThrow(BadRequestException);
+
+    rbacService.getActiveAccountContext.mockResolvedValueOnce({
+      ...activeCtx,
+      permissions: ['VIEW_ACCOUNT', 'EDIT_OWN_UNPOSTED_TRANSACTION'],
+    });
+    prisma.financialTransaction.findUnique.mockResolvedValueOnce({
+      id: 'tx-other',
+      financialAccountId: accountId,
+      recordedById: 'other-user',
+      status: TransactionStatus.DRAFT,
+    });
+
+    await expect(service.submitTransaction('tx-other', 'user-1')).rejects.toThrow(
+      'You do not have permission to submit this transaction.',
+    );
+  });
+
+  it('reports financial integrity issues when operational records are desynchronized from ledger', async () => {
+    prisma.ledgerAccount.findMany.mockResolvedValue([]);
+    prisma.journalLine.groupBy.mockResolvedValue([]);
+    prisma.financialTransaction.count
+      .mockResolvedValueOnce(1) // unposted
+      .mockResolvedValueOnce(2); // unreconciled
+    (prisma as unknown as Record<string, unknown>).reconciliationSession = {
+      count: jest.fn().mockResolvedValue(0),
+    };
+    (prisma as unknown as Record<string, unknown>).expense = {
+      count: jest.fn().mockResolvedValue(1),
+    };
+    (prisma as unknown as Record<string, unknown>).welfareRequest = {
+      count: jest.fn().mockResolvedValue(0),
+    };
+    (prisma as unknown as Record<string, unknown>).contribution = {
+      count: jest.fn().mockResolvedValue(0),
+    };
+
+    const report = await service.getFinancialIntegrityReport(accountId);
+    expect(report.isHealthy).toBe(false);
+    expect(report.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'PAID_EXPENSE_MISSING_LEDGER_TX', severity: 'ERROR' }),
+        expect.objectContaining({ code: 'UNPOSTED_TRANSACTIONS', severity: 'INFO' }),
+      ]),
+    );
   });
 });
