@@ -10,6 +10,7 @@ import { GroupsPage } from './pages/GroupsPage';
 import { LoginPage } from './pages/LoginPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { RegisterPage } from './pages/RegisterPage';
+import { TransactionsPage } from './pages/TransactionsPage';
 
 interface PlaceholderModuleProps {
   title: string;
@@ -137,11 +138,7 @@ export function App() {
           path="/transactions"
           element={
             <ProtectedLayout>
-              <ModuleRoadmapNotice
-                title="Transactions & Double-Entry Ledger"
-                phase="Phase 5"
-                description="Immutable double-entry journal posting, approvals, and reversal workflows will be wired in Phase 5."
-              />
+              <TransactionsPage />
             </ProtectedLayout>
           }
         />

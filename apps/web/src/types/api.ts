@@ -163,6 +163,29 @@ export interface AccountLedgerSummary {
   accounts: LedgerAccountItem[];
 }
 
+export interface FinancialIntegrityIssue {
+  severity: 'ERROR' | 'WARNING' | 'INFO';
+  code: string;
+  message: string;
+  resourceType?: string;
+  resourceId?: string;
+}
+
+export interface FinancialIntegrityReport {
+  isHealthy: boolean;
+  recordedBalance: string;
+  isLedgerBalanced: boolean;
+  summary: {
+    unpostedCount: number;
+    unreconciledCount: number;
+    openReconDiscrepancies: number;
+    paidExpensesMissingTx: number;
+    paidWelfareMissingTx: number;
+    reversedContributionsNotSynced: number;
+  };
+  issues: FinancialIntegrityIssue[];
+}
+
 export interface JournalLineItem {
   id: string;
   ledgerAccountId: string;
@@ -474,6 +497,148 @@ export interface WelfareSummary {
     beneficiary: { id: string; fullName: string; email: string };
     expense: { id: string; status: string; paymentReference: string | null } | null;
   }>;
+}
+
+export interface ExternalStatementItem {
+  id: string;
+  financialAccountId: string;
+  sourceType: 'MPESA' | 'BANK' | 'CASH' | 'OTHER';
+  fileFormat: 'CSV' | 'XLSX';
+  openingBalance: string | null;
+  closingBalance: string | null;
+  status: 'UPLOADED' | 'PREVIEWED' | 'IMPORTED' | 'FAILED';
+  importedAt: string | null;
+  createdAt: string;
+  uploadedFile: { id: string; originalName: string; sizeBytes: number; mimeType?: string };
+  importedBy: { id: string; fullName: string; email: string };
+  _count?: { transactions: number; sessions: number };
+}
+
+export interface StatementUploadPreview {
+  statement: ExternalStatementItem;
+  detectedHeaders: string[];
+  validRowCount: number;
+  errorCount: number;
+  duplicateCount: number;
+  validationErrors: Array<{ rowNumber: number; message: string }>;
+  previewRows: Array<{
+    rowNumber: number;
+    transactionDate: string;
+    reference: string | null;
+    description: string;
+    amount: string;
+    direction: 'INFLOW' | 'OUTFLOW';
+    isDuplicateFlag: boolean;
+  }>;
+}
+
+export interface ReconciliationSessionItem {
+  id: string;
+  financialAccountId: string;
+  statementId: string | null;
+  periodStart: string;
+  periodEnd: string;
+  openingExternalBalance: string | null;
+  closingExternalBalance: string | null;
+  status:
+    | 'NOT_RECONCILED'
+    | 'PARTIALLY_RECONCILED'
+    | 'RECONCILED'
+    | 'DISCREPANCY_DETECTED'
+    | 'UNDER_REVIEW';
+  completedAt: string | null;
+  notes: string | null;
+  createdAt: string;
+  statement: {
+    id: string;
+    sourceType: string;
+    fileFormat: string;
+    uploadedFile: { originalName: string };
+  } | null;
+  createdBy: { id: string; fullName: string };
+  completedBy: { id: string; fullName: string } | null;
+  _count?: { matches: number };
+}
+
+export interface ReconciliationSessionDetail {
+  session: ReconciliationSessionItem;
+  matches: Array<{
+    id: string;
+    externalTransactionId: string;
+    internalTransactionId: string;
+    matchType: 'EXACT_REFERENCE' | 'AMOUNT_DATE' | 'MANUAL' | 'PARTIAL';
+    status: 'SUGGESTED' | 'CONFIRMED' | 'REJECTED' | 'DISPUTED';
+    matchedAmount: string;
+    rejectionReason: string | null;
+    externalTransaction: {
+      id: string;
+      rowNumber: number;
+      transactionDate: string;
+      reference: string | null;
+      description: string;
+      amount: string;
+      direction: 'INFLOW' | 'OUTFLOW';
+      isDuplicateFlag: boolean;
+      reconciliationStatus: string;
+    };
+    internalTransaction: {
+      id: string;
+      transactionNumber: string;
+      category: string;
+      amount: string;
+      externalReference: string | null;
+      description: string;
+      transactionDate: string;
+      verificationStatus: string;
+    };
+    confirmedBy: { id: string; fullName: string } | null;
+  }>;
+  unmatchedExternal: Array<{
+    id: string;
+    rowNumber: number;
+    transactionDate: string;
+    reference: string | null;
+    description: string;
+    amount: string;
+    direction: 'INFLOW' | 'OUTFLOW';
+    isDuplicateFlag: boolean;
+    reconciliationStatus: string;
+  }>;
+  unmatchedInternal: Array<{
+    id: string;
+    transactionNumber: string;
+    category: string;
+    amount: string;
+    externalReference: string | null;
+    description: string;
+    transactionDate: string;
+    verificationStatus: string;
+    direction: 'INFLOW' | 'OUTFLOW';
+  }>;
+  discrepancies: Array<{
+    type:
+      | 'AMOUNT_DISCREPANCY'
+      | 'REFERENCE_DISCREPANCY'
+      | 'DATE_DISCREPANCY'
+      | 'DUPLICATE_ENTRY'
+      | 'DISPUTED_ITEM';
+    externalTransactionId: string;
+    internalTransactionId?: string;
+    message: string;
+  }>;
+  summary: {
+    totalExternalRows: number;
+    totalInternalTransactions: number;
+    matchedCount: number;
+    suggestedCount: number;
+    unmatchedExternalCount: number;
+    unmatchedInternalCount: number;
+    discrepancyCount: number;
+    externalInflows: string;
+    externalOutflows: string;
+    internalInflows: string;
+    internalOutflows: string;
+  };
 }
 
 export interface AccountMemberItem {

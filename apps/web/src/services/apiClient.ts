@@ -10,8 +10,10 @@ import type {
   DistributionItem,
   ExpenseApprovalRule,
   ExpenseItem,
+  ExternalStatementItem,
   FinancialAccountDetail,
   FinancialAccountSummary,
+  FinancialIntegrityReport,
   FinancialTransactionItem,
   FundraisingSummary,
   GroupInvitation,
@@ -23,10 +25,13 @@ import type {
   LoanItem,
   MembershipRequestItem,
   PledgeItem,
+  ReconciliationSessionDetail,
+  ReconciliationSessionItem,
   RoleSummary,
   SavingsSummary,
   ShareSummary,
   ShareTransactionItem,
+  StatementUploadPreview,
   UserProfile,
   UserSessionInfo,
   WelfareSummary,
@@ -417,6 +422,11 @@ export const accountsApi = {
 export const ledgerApi = {
   getLedgerSummary(accountId: string): Promise<AccountLedgerSummary> {
     return apiRequest<AccountLedgerSummary>(`/accounts/${accountId}/ledger`, { method: 'GET' });
+  },
+  getIntegrityReport(accountId: string): Promise<FinancialIntegrityReport> {
+    return apiRequest<FinancialIntegrityReport>(`/accounts/${accountId}/ledger/integrity`, {
+      method: 'GET',
+    });
   },
   listLedgerAccounts(accountId: string): Promise<LedgerAccountItem[]> {
     return apiRequest<LedgerAccountItem[]>(`/accounts/${accountId}/ledger-accounts`, {
@@ -874,5 +884,148 @@ export const welfareApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  },
+};
+
+export const reconciliationApi = {
+  listStatements(accountId: string): Promise<ExternalStatementItem[]> {
+    return apiRequest<ExternalStatementItem[]>(`/accounts/${accountId}/statements`, {
+      method: 'GET',
+    });
+  },
+  async uploadStatement(
+    accountId: string,
+    formData: FormData,
+  ): Promise<StatementUploadPreview> {
+    const headers: Record<string, string> = {};
+    if (inMemoryAccessToken) {
+      headers.Authorization = `Bearer ${inMemoryAccessToken}`;
+    }
+    const response = await fetch(`${getBaseUrl()}/accounts/${accountId}/statements/upload`, {
+      method: 'POST',
+      headers,
+      credentials: 'include',
+      body: formData,
+    });
+    if (!response.ok) {
+      throw new ApiError(response.status, await parseErrorMessage(response));
+    }
+    return (await response.json()) as StatementUploadPreview;
+  },
+  confirmImport(
+    accountId: string,
+    statementId: string,
+    payload?: { openingBalance?: string; closingBalance?: string },
+  ): Promise<ExternalStatementItem> {
+    return apiRequest<ExternalStatementItem>(
+      `/accounts/${accountId}/statements/${statementId}/import`,
+      { method: 'POST', body: JSON.stringify(payload ?? {}) },
+    );
+  },
+  listSessions(accountId: string): Promise<ReconciliationSessionItem[]> {
+    return apiRequest<ReconciliationSessionItem[]>(
+      `/accounts/${accountId}/reconciliation/sessions`,
+      { method: 'GET' },
+    );
+  },
+  createSession(
+    accountId: string,
+    payload: {
+      statementId?: string;
+      periodStart: string;
+      periodEnd: string;
+      openingExternalBalance?: string;
+      closingExternalBalance?: string;
+      notes?: string;
+    },
+  ): Promise<ReconciliationSessionDetail> {
+    return apiRequest<ReconciliationSessionDetail>(
+      `/accounts/${accountId}/reconciliation/sessions`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    );
+  },
+  getSessionDetail(accountId: string, sessionId: string): Promise<ReconciliationSessionDetail> {
+    return apiRequest<ReconciliationSessionDetail>(
+      `/accounts/${accountId}/reconciliation/sessions/${sessionId}`,
+      { method: 'GET' },
+    );
+  },
+  manualMatch(
+    accountId: string,
+    sessionId: string,
+    payload: {
+      externalTransactionId: string;
+      internalTransactionId: string;
+      matchedAmount?: string;
+      notes?: string;
+    },
+  ): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/reconciliation/sessions/${sessionId}/matches/manual`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  decideMatch(
+    accountId: string,
+    sessionId: string,
+    matchId: string,
+    payload: { decision: 'CONFIRMED' | 'REJECTED' | 'DISPUTED'; reason?: string },
+  ): Promise<unknown> {
+    return apiRequest(
+      `/accounts/${accountId}/reconciliation/sessions/${sessionId}/matches/${matchId}/decide`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    );
+  },
+  flagExternalDiscrepancy(
+    accountId: string,
+    sessionId: string,
+    externalTxId: string,
+    reason: string,
+  ): Promise<unknown> {
+    return apiRequest(
+      `/accounts/${accountId}/reconciliation/sessions/${sessionId}/external/${externalTxId}/dispute`,
+      { method: 'POST', body: JSON.stringify({ reason }) },
+    );
+  },
+  completeSession(
+    accountId: string,
+    sessionId: string,
+    payload: {
+      status?: 'RECONCILED' | 'PARTIALLY_RECONCILED' | 'DISCREPANCY_DETECTED' | 'UNDER_REVIEW';
+      notes?: string;
+    },
+  ): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/reconciliation/sessions/${sessionId}/complete`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  async exportCsv(accountId: string, sessionId: string): Promise<string> {
+    const headers: Record<string, string> = {};
+    if (inMemoryAccessToken) {
+      headers.Authorization = `Bearer ${inMemoryAccessToken}`;
+    }
+    const response = await fetch(
+      `${getBaseUrl()}/accounts/${accountId}/reconciliation/sessions/${sessionId}/report.csv`,
+      { method: 'GET', headers, credentials: 'include' },
+    );
+    if (!response.ok) {
+      throw new ApiError(response.status, await parseErrorMessage(response));
+    }
+    return response.text();
+  },
+  async downloadStatement(accountId: string, statementId: string): Promise<Blob> {
+    const headers: Record<string, string> = {};
+    if (inMemoryAccessToken) {
+      headers.Authorization = `Bearer ${inMemoryAccessToken}`;
+    }
+    const response = await fetch(
+      `${getBaseUrl()}/accounts/${accountId}/statements/${statementId}/download`,
+      { method: 'GET', headers, credentials: 'include' },
+    );
+    if (!response.ok) {
+      throw new ApiError(response.status, await parseErrorMessage(response));
+    }
+    return response.blob();
   },
 };
