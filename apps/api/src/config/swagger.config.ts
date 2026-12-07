@@ -28,6 +28,7 @@ export function setupSwagger(app: INestApplication): void {
     .addTag('Share-Based Savings', 'Share configuration, purchases, redemptions, and surplus distributions')
     .addTag('Savings & Lending', 'Member savings, loan applications, interest assessment, and repayments')
     .addTag('Welfare & Emergency Funds', 'Welfare contributions, eligibility rules, assistance requests, and payouts')
+    .addTag('Statement Import & Reconciliation', 'CSV/XLSX statement import, matching, discrepancy investigation, and reconciliation reports')
     .build();
 
   const document = SwaggerModule.createDocument(app, swaggerConfig);

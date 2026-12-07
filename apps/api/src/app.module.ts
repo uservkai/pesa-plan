@@ -14,6 +14,7 @@ import { HealthModule } from './health/health.module';
 import { LedgerModule } from './ledger/ledger.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { RbacModule } from './rbac/rbac.module';
+import { ReconciliationModule } from './reconciliation/reconciliation.module';
 import { SavingsLendingModule } from './savings-lending/savings-lending.module';
 import { SharesModule } from './shares/shares.module';
 import { UsersModule } from './users/users.module';
@@ -24,7 +25,7 @@ import { WelfareModule } from './welfare/welfare.module';
     ConfigModule.forRoot({
       isGlobal: true,
       load: [configuration],
-      envFilePath: ['.env', '../../.env'],
+      envFilePath: ['../../.env', '.env'],
     }),
     ThrottlerModule.forRoot([
       {
@@ -45,6 +46,7 @@ import { WelfareModule } from './welfare/welfare.module';
     SharesModule,
     SavingsLendingModule,
     WelfareModule,
+    ReconciliationModule,
     HealthModule,
   ],
   providers: [
@@ -58,4 +60,4 @@ import { WelfareModule } from './welfare/welfare.module';
     },
   ],
 })
-export class AppModule {}
+export class AppModule { }
