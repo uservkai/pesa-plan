@@ -4,6 +4,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AccountsModule } from './accounts/accounts.module';
 import { AuditModule } from './audit/audit.module';
+import { IdempotencyModule } from './common/idempotency/idempotency.module';
 import { AuthModule } from './auth/auth.module';
 import { JwtAuthGuard } from './auth/jwt-auth.guard';
 import configuration from './config/configuration';
@@ -12,6 +13,7 @@ import { FundraisingModule } from './fundraising/fundraising.module';
 import { GroupsModule } from './groups/groups.module';
 import { HealthModule } from './health/health.module';
 import { LedgerModule } from './ledger/ledger.module';
+import { NotificationsModule } from './notifications/notifications.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { RbacModule } from './rbac/rbac.module';
 import { ReconciliationModule } from './reconciliation/reconciliation.module';
@@ -34,7 +36,9 @@ import { WelfareModule } from './welfare/welfare.module';
       },
     ]),
     PrismaModule,
+    IdempotencyModule,
     AuditModule,
+    NotificationsModule,
     RbacModule,
     AuthModule,
     UsersModule,
