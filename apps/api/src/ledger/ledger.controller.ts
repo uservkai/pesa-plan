@@ -7,6 +7,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -81,8 +82,15 @@ export class LedgerController {
   @UseGuards(AccountPermissionGuard)
   @RequirePermissions('VIEW_ACCOUNT')
   @ApiOperation({ summary: 'List financial transactions and journal entries for an account' })
-  async listTransactions(@Param('accountId', ParseUUIDPipe) accountId: string) {
-    return this.ledgerService.listTransactions(accountId);
+  async listTransactions(
+    @Param('accountId', ParseUUIDPipe) accountId: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.ledgerService.listTransactions(accountId, {
+      limit: limit ? Number.parseInt(limit, 10) : undefined,
+      offset: offset ? Number.parseInt(offset, 10) : undefined,
+    });
   }
 
   @Get('transactions/:transactionId')

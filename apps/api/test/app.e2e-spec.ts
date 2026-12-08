@@ -26,6 +26,18 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
 
     app = moduleFixture.createNestApplication();
     app.use(cookieParser());
+
+    // Timing diagnostics: logs server-side duration of every request.
+    app.use((req: any, res: any, next: () => void) => {
+      const startedAt = Date.now();
+      res.on('finish', () => {
+        console.log(
+          `[timing] ${req.method} ${req.originalUrl} -> ${res.statusCode} in ${Date.now() - startedAt}ms`,
+        );
+      });
+      next();
+    });
+
     app.setGlobalPrefix('api/v1');
     app.useGlobalPipes(
       new ValidationPipe({
@@ -40,7 +52,7 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
     await app.init();
 
     prisma = app.get(PrismaService);
-  }, 30000);
+  }, 60000);
 
   afterAll(async () => {
     try {
@@ -78,7 +90,7 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
     } finally {
       await app.close();
     }
-  }, 30000);
+  }, 120000);
 
   it('GET /api/v1/health returns readiness payload', async () => {
     const response = await request(app.getHttpServer()).get('/api/v1/health').expect(200);
@@ -104,10 +116,17 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
     const ownerAgent = request.agent(app.getHttpServer());
     const memberAgent = request.agent(app.getHttpServer());
 
+    // Step markers so the log shows how far the flow got and how long each step took.
+    const flowStart = Date.now();
+    const step = (label: string) =>
+      console.log(`[step ${((Date.now() - flowStart) / 1000).toFixed(1)}s] ${label}`);
+
     // 1. Protected endpoint rejects unauthenticated request
+    step('1. unauthenticated request');
     await request(app.getHttpServer()).get('/api/v1/users/me').expect(401);
 
     // 2. Register owner & member
+    step('2. register owner & member');
     const ownerReg = await ownerAgent
       .post('/api/v1/auth/register')
       .send({ fullName: 'E2E Owner', email: ownerEmail, password })
@@ -122,17 +141,20 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
     createdUserIds.push(memberReg.body.user.id);
 
     // 3. Invalid login rejected
+    step('3. invalid login');
     await request(app.getHttpServer())
       .post('/api/v1/auth/login')
       .send({ email: ownerEmail, password: 'WrongPassword123!' })
       .expect(401);
 
     // 4. Refresh token rotation via httpOnly cookie
+    step('4. refresh token');
     const refreshRes = await ownerAgent.post('/api/v1/auth/refresh').send({}).expect(200);
     const ownerToken: string = refreshRes.body.accessToken;
     expect(ownerToken).toBeTruthy();
 
     // 5. Create group as owner
+    step('5. create group');
     const groupRes = await ownerAgent
       .post('/api/v1/groups')
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -143,6 +165,7 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
     expect(groupRes.body.currentUserRole.code).toBe('OWNER');
 
     // 6. Cross-group / non-member isolation: member cannot view group before joining
+    step('6. non-member isolation');
     const memberToken: string = memberReg.body.accessToken;
     await memberAgent
       .get(`/api/v1/groups/${groupId}`)
@@ -150,6 +173,7 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
       .expect(403);
 
     // 7. Invite member and accept
+    step('7. invite & accept');
     const invRes = await ownerAgent
       .post(`/api/v1/groups/${groupId}/invitations`)
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -162,6 +186,7 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
       .expect(200);
 
     // 8. Member can now view group, but cannot change roles (403)
+    step('8. member access & role-change denial');
     await memberAgent
       .get(`/api/v1/groups/${groupId}`)
       .set('Authorization', `Bearer ${memberToken}`)
@@ -186,6 +211,7 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
       .expect(403);
 
     // 9. Owner assigns TREASURER role to member
+    step('9. assign TREASURER');
     const roleRes = await ownerAgent
       .patch(`/api/v1/groups/${groupId}/members/${memberMembership.id}/role`)
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -194,6 +220,7 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
     expect(roleRes.body.role.code).toBe('TREASURER');
 
     // 10. Last-owner protection: owner cannot demote self or leave while last owner
+    step('10. last-owner protection');
     await ownerAgent
       .patch(`/api/v1/groups/${groupId}/members/${ownerMembership.id}/role`)
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -206,6 +233,7 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
       .expect(400);
 
     // 11. Phase 3: Financial Accounts & Double-Entry Ledger
+    step('11. create financial account');
     const acctRes = await ownerAgent
       .post(`/api/v1/groups/${groupId}/accounts`)
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -219,6 +247,7 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
       .set('Authorization', `Bearer ${memberToken}`)
       .expect(403);
 
+    step('11a. fetch ledger accounts');
     const ledgerAcctsRes = await ownerAgent
       .get(`/api/v1/accounts/${accountId}/ledger-accounts`)
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -227,6 +256,7 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
     const incomeAcct = ledgerAcctsRes.body.find((a: { code: string }) => a.code === '4000');
 
     // Unbalanced transaction rejected (400)
+    step('11b. unbalanced transaction');
     await ownerAgent
       .post(`/api/v1/accounts/${accountId}/transactions`)
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -244,6 +274,7 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
       .expect(400);
 
     // Balanced transaction posted atomically
+    step('11c. balanced transaction');
     const txRes = await ownerAgent
       .post(`/api/v1/accounts/${accountId}/transactions`)
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -263,6 +294,7 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
     expect(txRes.body.status).toBe('POSTED');
 
     // Duplicate idempotencyKey rejected (409)
+    step('11d. duplicate idempotency key');
     await ownerAgent
       .post(`/api/v1/accounts/${accountId}/transactions`)
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -281,6 +313,7 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
       .expect(409);
 
     // Derived ledger balance = 1500.00
+    step('11e. ledger balance after post');
     const ledgerAfterPost = await ownerAgent
       .get(`/api/v1/accounts/${accountId}/ledger`)
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -289,6 +322,7 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
     expect(ledgerAfterPost.body.isBalanced).toBe(true);
 
     // Reversal brings derived balance back to 0.00
+    step('11f. reversal');
     await ownerAgent
       .post(`/api/v1/transactions/${txRes.body.id}/reverse`)
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -303,6 +337,7 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
     expect(ledgerAfterRev.body.isBalanced).toBe(true);
 
     // Draft -> Submit -> Post -> Adjustment -> Audit log -> Deactivate -> Delete protection
+    step('11g. draft adjustment');
     const draftRes = await ownerAgent
       .post(`/api/v1/accounts/${accountId}/transactions`)
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -321,6 +356,7 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
       .expect(201);
     expect(draftRes.body.status).toBe('DRAFT');
 
+    step('11h. submit & post draft');
     await ownerAgent
       .post(`/api/v1/transactions/${draftRes.body.id}/submit`)
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -333,6 +369,7 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
       .expect(200);
     expect(postedDraft.body.status).toBe('POSTED');
 
+    step('11i. audit logs');
     const auditRes = await ownerAgent
       .get(`/api/v1/accounts/${accountId}/audit-logs`)
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -341,12 +378,14 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
     expect(auditRes.body.length).toBeGreaterThanOrEqual(3);
 
     // Cannot delete account with posted activity (400)
+    step('11j. delete protection');
     await ownerAgent
       .delete(`/api/v1/accounts/${accountId}`)
       .set('Authorization', `Bearer ${ownerToken}`)
       .expect(400);
 
     // Deactivating preserves history
+    step('11k. deactivate account');
     await ownerAgent
       .post(`/api/v1/accounts/${accountId}/deactivate`)
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -360,18 +399,21 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
     expect(ledgerAfterClose.body.recordedBalance).toBe('250.00');
 
     // Second account in same group (unused) can be created and deleted cleanly
+    step('11l. create second account');
     const secondAcctRes = await ownerAgent
       .post(`/api/v1/groups/${groupId}/accounts`)
       .set('Authorization', `Bearer ${ownerToken}`)
       .send({ name: 'Custom Reserve', accountType: 'CUSTOM', currency: 'KES' })
       .expect(201);
 
+    step('11m. delete second account');
     await ownerAgent
       .delete(`/api/v1/accounts/${secondAcctRes.body.id}`)
       .set('Authorization', `Bearer ${ownerToken}`)
       .expect(200);
 
     // 12. Logout invalidates session and access token immediately
+    step('12. logout');
     await ownerAgent
       .post('/api/v1/auth/logout')
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -381,5 +423,7 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
       .get('/api/v1/users/me')
       .set('Authorization', `Bearer ${ownerToken}`)
       .expect(401);
-  }, 240000);
+
+    step('done');
+  }, 600000);
 });

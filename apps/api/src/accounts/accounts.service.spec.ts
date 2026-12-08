@@ -277,4 +277,91 @@ describe('AccountsService', () => {
     });
     expect(prisma.financialAccount.delete).toHaveBeenCalledWith({ where: { id: 'acct-unused' } });
   });
+
+  it('reopens a closed account with reason, preserves closure history, and logs audit', async () => {
+    const closedAt = new Date('2026-12-01T10:00:00.000Z');
+    const ctx: ActiveAccountContext = {
+      membershipId: 'am-1',
+      accountId: 'acct-1',
+      groupId: 'grp-1',
+      accountStatus: 'CLOSED',
+      accountType: 'FUNDRAISING',
+      currency: 'KES',
+      roleId: 'r-1',
+      roleCode: 'OWNER',
+      roleName: 'Group Owner',
+      permissions: ['REOPEN_FINANCIAL_ACCOUNT'],
+    };
+
+    prisma.financialAccount.findUnique.mockResolvedValueOnce({
+      id: 'acct-1',
+      name: 'Medical Fund',
+      status: AccountStatus.CLOSED,
+      closedById: 'user-closer',
+      closedAt,
+      reopenCount: 0,
+    });
+    prisma.financialAccount.update.mockResolvedValueOnce({
+      id: 'acct-1',
+      name: 'Medical Fund',
+      status: AccountStatus.ACTIVE,
+      closedById: 'user-closer',
+      closedAt,
+      reopenedById: 'user-1',
+      lastReopenReason: 'Final pledge received after closure',
+      reopenCount: 1,
+    });
+
+    const reopened = await service.reopenAccount('acct-1', 'user-1', ctx, {
+      reason: 'Final pledge received after closure',
+    });
+
+    expect(reopened.status).toBe(AccountStatus.ACTIVE);
+    expect(reopened.closedById).toBe('user-closer');
+    expect(reopened.closedAt).toEqual(closedAt);
+    expect(reopened.reopenCount).toBe(1);
+    expect(auditService.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'ACCOUNT_REOPENED',
+        financialAccountId: 'acct-1',
+        newValues: expect.objectContaining({
+          status: AccountStatus.ACTIVE,
+          reason: 'Final pledge received after closure',
+          reopenCount: 1,
+        }),
+      }),
+      prisma,
+    );
+  });
+
+  it('rejects reopening an active account or reopening without a valid reason', async () => {
+    const ctx: ActiveAccountContext = {
+      membershipId: 'am-1',
+      accountId: 'acct-1',
+      groupId: 'grp-1',
+      accountStatus: 'ACTIVE',
+      accountType: 'FUNDRAISING',
+      currency: 'KES',
+      roleId: 'r-1',
+      roleCode: 'OWNER',
+      roleName: 'Group Owner',
+      permissions: ['REOPEN_FINANCIAL_ACCOUNT'],
+    };
+
+    prisma.financialAccount.findUnique.mockResolvedValueOnce({
+      id: 'acct-1',
+      status: AccountStatus.ACTIVE,
+    });
+    await expect(
+      service.reopenAccount('acct-1', 'user-1', ctx, { reason: 'Valid reason' }),
+    ).rejects.toThrow(BadRequestException);
+
+    prisma.financialAccount.findUnique.mockResolvedValueOnce({
+      id: 'acct-1',
+      status: AccountStatus.CLOSED,
+    });
+    await expect(
+      service.reopenAccount('acct-1', 'user-1', ctx, { reason: '  no  ' }),
+    ).rejects.toThrow(BadRequestException);
+  });
 });

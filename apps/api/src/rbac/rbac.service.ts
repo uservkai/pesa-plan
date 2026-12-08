@@ -37,11 +37,12 @@ export class RbacService {
       return;
     }
 
-    const existingCount = await this.prisma.role.count({
-      where: { isSystem: true },
-    });
+    const [existingRoleCount, existingPermCount] = await Promise.all([
+      this.prisma.role.count({ where: { isSystem: true } }),
+      this.prisma.permission.count(),
+    ]);
 
-    if (existingCount >= SYSTEM_ROLES.length) {
+    if (existingRoleCount >= SYSTEM_ROLES.length && existingPermCount >= SYSTEM_PERMISSIONS.length) {
       this.seeded = true;
       return;
     }

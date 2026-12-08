@@ -4,6 +4,7 @@ import {
   AccountStatus,
   AccountType,
   ContributionVisibility,
+  ReconciliationPolicy,
 } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
@@ -59,6 +60,14 @@ export class CreateAccountDto {
   @IsOptional()
   @IsIn([AccountStatus.DRAFT, AccountStatus.ACTIVE])
   status?: AccountStatus;
+
+  @ApiPropertyOptional({
+    enum: ReconciliationPolicy,
+    default: ReconciliationPolicy.EXTERNAL_RECONCILIATION_OPTIONAL,
+  })
+  @IsOptional()
+  @IsEnum(ReconciliationPolicy)
+  reconciliationPolicy?: ReconciliationPolicy;
 }
 
 export class UpdateAccountDto {
@@ -90,6 +99,11 @@ export class UpdateAccountDto {
   @IsOptional()
   @IsIn([AccountStatus.DRAFT, AccountStatus.ACTIVE, AccountStatus.SUSPENDED])
   status?: AccountStatus;
+
+  @ApiPropertyOptional({ enum: ReconciliationPolicy })
+  @IsOptional()
+  @IsEnum(ReconciliationPolicy)
+  reconciliationPolicy?: ReconciliationPolicy;
 }
 
 export class DeactivateAccountDto {
@@ -97,6 +111,15 @@ export class DeactivateAccountDto {
   @IsOptional()
   @IsIn([AccountStatus.SUSPENDED, AccountStatus.CLOSED])
   status?: AccountStatus;
+}
+
+export class ReopenAccountDto {
+  @ApiProperty({ example: 'Account was closed prematurely before final pledge settlement.' })
+  @IsString()
+  @IsNotEmpty()
+  @MinLength(5)
+  @MaxLength(1000)
+  reason!: string;
 }
 
 export class PermissionOverrideInputDto {

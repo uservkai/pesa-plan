@@ -518,4 +518,53 @@ describe('LedgerService', () => {
       ]),
     );
   });
+
+  it('respects account reconciliationPolicy in financial integrity reports', async () => {
+    prisma.ledgerAccount.findMany.mockResolvedValue([]);
+    prisma.journalLine.groupBy.mockResolvedValue([]);
+    (prisma as unknown as Record<string, unknown>).reconciliationSession = {
+      count: jest.fn().mockResolvedValue(0),
+    };
+    (prisma as unknown as Record<string, unknown>).expense = {
+      count: jest.fn().mockResolvedValue(0),
+    };
+    (prisma as unknown as Record<string, unknown>).welfareRequest = {
+      count: jest.fn().mockResolvedValue(0),
+    };
+    (prisma as unknown as Record<string, unknown>).contribution = {
+      count: jest.fn().mockResolvedValue(0),
+    };
+
+    // 1. INTERNAL_ONLY: unreconciledCount does not trigger reconciliation warnings/info
+    (prisma as unknown as Record<string, unknown>).accountConfiguration = {
+      findUnique: jest.fn().mockResolvedValue({ reconciliationPolicy: 'INTERNAL_ONLY' }),
+    };
+    prisma.financialTransaction.count
+      .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(5);
+    const internalReport = await service.getFinancialIntegrityReport(accountId);
+    expect(internalReport.isHealthy).toBe(true);
+    expect(internalReport.reconciliationPolicy).toBe('INTERNAL_ONLY');
+    expect(internalReport.issues.find((i) => i.code.includes('RECONCILIATION'))).toBeUndefined();
+
+    // 2. EXTERNAL_RECONCILIATION_REQUIRED: unreconciledCount triggers WARNING
+    (prisma as unknown as Record<string, unknown>).accountConfiguration = {
+      findUnique: jest.fn().mockResolvedValue({
+        reconciliationPolicy: 'EXTERNAL_RECONCILIATION_REQUIRED',
+      }),
+    };
+    prisma.financialTransaction.count
+      .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(3);
+    const requiredReport = await service.getFinancialIntegrityReport(accountId);
+    expect(requiredReport.isHealthy).toBe(true);
+    expect(requiredReport.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'EXTERNAL_RECONCILIATION_REQUIRED',
+          severity: 'WARNING',
+        }),
+      ]),
+    );
+  });
 });

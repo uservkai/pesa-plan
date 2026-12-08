@@ -9,6 +9,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -23,6 +24,7 @@ import {
   AddAccountMemberDto,
   CreateAccountDto,
   DeactivateAccountDto,
+  ReopenAccountDto,
   UpdateAccountDto,
   UpdateAccountMemberDto,
 } from './dto/accounts.dto';
@@ -96,6 +98,20 @@ export class AccountsController {
     return this.accountsService.deactivateAccount(accountId, user.id, req.accountContext!, dto);
   }
 
+  @Post('accounts/:accountId/reopen')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(AccountPermissionGuard)
+  @RequirePermissions('REOPEN_FINANCIAL_ACCOUNT')
+  @ApiOperation({ summary: 'Reopen a closed financial account while preserving closure and ledger history' })
+  async reopenAccount(
+    @Param('accountId', ParseUUIDPipe) accountId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: AccountScopedRequest,
+    @Body() dto: ReopenAccountDto,
+  ) {
+    return this.accountsService.reopenAccount(accountId, user.id, req.accountContext!, dto);
+  }
+
   @Delete('accounts/:accountId')
   @UseGuards(AccountPermissionGuard)
   @RequirePermissions('CLOSE_ACCOUNT')
@@ -112,8 +128,15 @@ export class AccountsController {
   @UseGuards(AccountPermissionGuard)
   @RequirePermissions('VIEW_AUDIT_LOG')
   @ApiOperation({ summary: 'List immutable audit log records for this financial account' })
-  async listAccountAuditLogs(@Param('accountId', ParseUUIDPipe) accountId: string) {
-    return this.accountsService.listAccountAuditLogs(accountId);
+  async listAccountAuditLogs(
+    @Param('accountId', ParseUUIDPipe) accountId: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.accountsService.listAccountAuditLogs(accountId, {
+      limit: limit ? Number.parseInt(limit, 10) : undefined,
+      offset: offset ? Number.parseInt(offset, 10) : undefined,
+    });
   }
 
   @Get('accounts/:accountId/roles')

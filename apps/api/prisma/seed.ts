@@ -18,6 +18,10 @@ const SYSTEM_PERMISSIONS: Array<{ code: string; description: string }> = [
   { code: 'VIEW_AUDIT_LOG', description: 'Read immutable audit trail records' },
   { code: 'EXPORT_REPORTS', description: 'Export financial statements and reports to CSV or PDF' },
   { code: 'CLOSE_ACCOUNT', description: 'Initiate and complete financial account closure' },
+  {
+    code: 'REOPEN_FINANCIAL_ACCOUNT',
+    description: 'Reopen a previously closed financial account with an audit reason',
+  },
   { code: 'MANAGE_GROUP', description: 'Update group profile and governance settings' },
   { code: 'MANAGE_ROLES', description: 'Assign roles and account permission overrides' },
   { code: 'MANAGE_LOANS', description: 'Review, approve, disburse, and assess loans' },

@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   AccountMembershipStatus,
@@ -10,11 +11,13 @@ import {
   ContributionVisibility,
   GroupMembershipStatus,
   Prisma,
+  ReconciliationPolicy,
   RoleScope,
   TransactionStatus,
 } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { LedgerService } from '../ledger/ledger.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ActiveAccountContext, RbacService } from '../rbac/rbac.service';
 import {
@@ -22,6 +25,7 @@ import {
   CreateAccountDto,
   DeactivateAccountDto,
   PermissionOverrideInputDto,
+  ReopenAccountDto,
   UpdateAccountDto,
   UpdateAccountMemberDto,
 } from './dto/accounts.dto';
@@ -33,7 +37,8 @@ export class AccountsService {
     private readonly rbacService: RbacService,
     private readonly ledgerService: LedgerService,
     private readonly auditService: AuditService,
-  ) {}
+    @Optional() private readonly notificationsService?: NotificationsService,
+  ) { }
 
   async createAccount(groupId: string, actorUserId: string, dto: CreateAccountDto) {
     await this.rbacService.ensureSystemRolesAndPermissions();
@@ -73,6 +78,8 @@ export class AccountsService {
         await tx.accountConfiguration.create({
           data: {
             financialAccountId: created.id,
+            reconciliationPolicy:
+              dto.reconciliationPolicy ?? ReconciliationPolicy.EXTERNAL_RECONCILIATION_OPTIONAL,
           },
         });
 
@@ -133,6 +140,7 @@ export class AccountsService {
       include: {
         financialAccount: {
           include: {
+            configuration: { select: { reconciliationPolicy: true } },
             _count: {
               select: {
                 transactions: { where: { status: TransactionStatus.POSTED } },
@@ -175,6 +183,9 @@ export class AccountsService {
         currency: m.financialAccount.currency,
         status: m.financialAccount.status,
         contributionVisibility: m.financialAccount.contributionVisibility,
+        reconciliationPolicy:
+          m.financialAccount.configuration?.reconciliationPolicy ??
+          ReconciliationPolicy.EXTERNAL_RECONCILIATION_OPTIONAL,
         createdAt: m.financialAccount.createdAt,
         recordedBalance: balances.get(m.financialAccount.id) ?? '0.00',
         postedTransactionCount: m.financialAccount._count.transactions,
@@ -195,6 +206,8 @@ export class AccountsService {
         where: { id: accountId },
         include: {
           configuration: true,
+          closedBy: { select: { id: true, fullName: true, email: true } },
+          reopenedBy: { select: { id: true, fullName: true, email: true } },
           _count: {
             select: {
               memberships: { where: { status: AccountMembershipStatus.ACTIVE } },
@@ -257,6 +270,19 @@ export class AccountsService {
               : existing.openingDate,
         },
       });
+
+      if (dto.reconciliationPolicy !== undefined) {
+        await tx.accountConfiguration.upsert({
+          where: { financialAccountId: accountId },
+          create: {
+            financialAccountId: accountId,
+            reconciliationPolicy: dto.reconciliationPolicy,
+          },
+          update: {
+            reconciliationPolicy: dto.reconciliationPolicy,
+          },
+        });
+      }
 
       await this.auditService.log(
         {
@@ -325,6 +351,100 @@ export class AccountsService {
         tx,
       );
 
+      if (this.notificationsService) {
+        await this.notificationsService.notifyAccountMembers(
+          accountId,
+          {
+            groupId: context.groupId,
+            excludeUserId: actorUserId,
+            type: targetStatus === AccountStatus.CLOSED ? 'ACCOUNT_CLOSED' : 'ACCOUNT_SUSPENDED',
+            title:
+              targetStatus === AccountStatus.CLOSED
+                ? `Account Closed: ${existing.name}`
+                : `Account Suspended: ${existing.name}`,
+            message: `Financial account "${existing.name}" status changed from ${existing.status} to ${targetStatus}.`,
+          },
+          tx,
+        );
+      }
+
+      return updated;
+    });
+  }
+
+  async reopenAccount(
+    accountId: string,
+    actorUserId: string,
+    context: ActiveAccountContext,
+    dto: ReopenAccountDto,
+  ) {
+    const existing = await this.prisma.financialAccount.findUnique({ where: { id: accountId } });
+    if (!existing) {
+      throw new NotFoundException('Financial account not found.');
+    }
+    if (existing.status !== AccountStatus.CLOSED) {
+      throw new BadRequestException(
+        `Only closed financial accounts can be reopened (current status: ${existing.status}).`,
+      );
+    }
+
+    const reason = dto.reason.trim();
+    if (reason.length < 5) {
+      throw new BadRequestException('A reopening reason of at least 5 characters is required.');
+    }
+
+    const reopenedAt = new Date();
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.financialAccount.update({
+        where: { id: accountId },
+        data: {
+          status: AccountStatus.ACTIVE,
+          reopenedById: actorUserId,
+          reopenedAt,
+          lastReopenReason: reason,
+          reopenCount: existing.reopenCount + 1,
+          // Preserve closedById, closedAt, and closingDate for historical closure auditability.
+        },
+      });
+
+      await this.auditService.log(
+        {
+          actorUserId,
+          groupId: context.groupId,
+          financialAccountId: accountId,
+          action: 'ACCOUNT_REOPENED',
+          resourceType: 'FinancialAccount',
+          resourceId: accountId,
+          previousValues: {
+            status: existing.status,
+            closedById: existing.closedById,
+            closedAt: existing.closedAt,
+          },
+          newValues: {
+            status: AccountStatus.ACTIVE,
+            reopenedById: actorUserId,
+            reopenedAt: reopenedAt.toISOString(),
+            reason,
+            reopenCount: updated.reopenCount,
+          },
+        },
+        tx,
+      );
+
+      if (this.notificationsService) {
+        await this.notificationsService.notifyAccountMembers(
+          accountId,
+          {
+            groupId: context.groupId,
+            excludeUserId: actorUserId,
+            type: 'ACCOUNT_REOPENED',
+            title: `Account Reopened: ${existing.name}`,
+            message: `Financial account "${existing.name}" was reopened. Reason: ${reason}`,
+          },
+          tx,
+        );
+      }
+
       return updated;
     });
   }
@@ -334,40 +454,52 @@ export class AccountsService {
     actorUserId: string,
     context: ActiveAccountContext,
   ) {
-    const existing = await this.prisma.financialAccount.findUnique({ where: { id: accountId } });
-    if (!existing) {
-      throw new NotFoundException('Financial account not found.');
-    }
-
-    const [journalCount, postedTxCount] = await Promise.all([
-      this.prisma.journalEntry.count({ where: { financialAccountId: accountId } }),
-      this.prisma.financialTransaction.count({
-        where: {
-          financialAccountId: accountId,
-          status: { in: [TransactionStatus.POSTED, TransactionStatus.REVERSED] },
-        },
-      }),
-    ]);
-
-    if (journalCount > 0 || postedTxCount > 0) {
-      throw new BadRequestException(
-        'Accounts with posted financial activity cannot be deleted. Deactivate or close the account instead.',
-      );
-    }
-
     await this.prisma.$transaction(
       async (tx) => {
+        // All checks run inside the transaction so they see the same snapshot as the delete.
+        const existing = await tx.financialAccount.findUnique({ where: { id: accountId } });
+        if (!existing) {
+          throw new NotFoundException('Financial account not found.');
+        }
+
+        const journalCount = await tx.journalEntry.count({
+          where: { financialAccountId: accountId },
+        });
+        const postedTxCount = await tx.financialTransaction.count({
+          where: {
+            financialAccountId: accountId,
+            status: { in: [TransactionStatus.POSTED, TransactionStatus.REVERSED] },
+          },
+        });
+
+        if (journalCount > 0 || postedTxCount > 0) {
+          throw new BadRequestException(
+            'Accounts with posted financial activity cannot be deleted. Deactivate or close the account instead.',
+          );
+        }
+
         await tx.transactionReference.deleteMany({
           where: { transaction: { financialAccountId: accountId } },
         });
         await tx.financialTransaction.deleteMany({ where: { financialAccountId: accountId } });
         await tx.ledgerAccount.deleteMany({ where: { financialAccountId: accountId } });
+
         // Preserve immutable audit trail while unlinking the deleted account FK
         await tx.auditLog.updateMany({
           where: { financialAccountId: accountId },
           data: { financialAccountId: null },
         });
-        await tx.financialAccount.delete({ where: { id: accountId } });
+
+        try {
+          await tx.financialAccount.delete({ where: { id: accountId } });
+        } catch (e) {
+          if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2025') {
+            // Row vanished inside the transaction (cascade/trigger or concurrent delete)
+            console.error(`[deleteAccount] P2025 for ${accountId}: row missing at delete time`);
+            throw new NotFoundException('Financial account not found.');
+          }
+          throw e;
+        }
 
         await this.auditService.log(
           {
@@ -387,14 +519,20 @@ export class AccountsService {
     return { deleted: true, id: accountId };
   }
 
-  async listAccountAuditLogs(accountId: string) {
+  async listAccountAuditLogs(
+    accountId: string,
+    options?: { limit?: number; offset?: number },
+  ) {
+    const take = Math.min(Math.max(options?.limit ?? 100, 1), 200);
+    const skip = Math.max(options?.offset ?? 0, 0);
     return this.prisma.auditLog.findMany({
       where: { financialAccountId: accountId },
       include: {
         actor: { select: { id: true, fullName: true, email: true } },
       },
       orderBy: { createdAt: 'desc' },
-      take: 100,
+      take,
+      skip,
     });
   }
 
@@ -529,7 +667,10 @@ export class AccountsService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      if (existing.role.code === 'OWNER' && (nextRoleCode !== 'OWNER' || dto.status === AccountMembershipStatus.SUSPENDED)) {
+      if (
+        existing.role.code === 'OWNER' &&
+        (nextRoleCode !== 'OWNER' || dto.status === AccountMembershipStatus.SUSPENDED)
+      ) {
         const ownerCount = await tx.accountMembership.count({
           where: {
             financialAccountId: accountId,

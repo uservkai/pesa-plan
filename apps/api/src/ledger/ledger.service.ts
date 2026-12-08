@@ -5,6 +5,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   AccountStatus,
@@ -15,6 +16,7 @@ import {
   PaymentMethod,
   PledgeStatus,
   Prisma,
+  ReconciliationPolicy,
   ReconciliationSessionStatus,
   ShareTransactionType,
   TransactionCategory,
@@ -24,6 +26,7 @@ import {
 } from '@prisma/client';
 import Decimal from 'decimal.js';
 import { AuditService } from '../audit/audit.service';
+import { IdempotencyService } from '../common/idempotency/idempotency.service';
 import { formatMoneyString, sumMoney, toDecimal } from '../common/money/money.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { ActiveAccountContext, RbacService } from '../rbac/rbac.service';
@@ -58,11 +61,18 @@ const ADJUSTMENT_REF_PROVIDER = 'ADJUSTMENT_ORIGINAL_TX';
 
 @Injectable()
 export class LedgerService {
+  private fallbackIdempotency?: IdempotencyService;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly rbacService: RbacService,
     private readonly auditService: AuditService,
+    @Optional() private readonly idempotencyService?: IdempotencyService,
   ) {}
+
+  private get idempotency(): IdempotencyService {
+    return this.idempotencyService ?? (this.fallbackIdempotency ??= new IdempotencyService());
+  }
 
   async seedDefaultChartOfAccounts(
     financialAccountId: string,
@@ -290,113 +300,123 @@ export class LedgerService {
         // Lock the financial account row to serialize concurrent postings
         await tx.$executeRaw`SELECT id FROM "FinancialAccount" WHERE id = ${financialAccountId}::uuid FOR UPDATE`;
 
-        if (idempotencyKey) {
-          const duplicate = await tx.financialTransaction.findUnique({
-            where: {
-              financialAccountId_idempotencyKey: {
+        const { idempotencyKey: _ignoredKey, ...payloadForHash } = dto;
+
+        return this.idempotency.executeInTx(tx, {
+          financialAccountId,
+          scope: 'LEDGER_CREATE_TRANSACTION',
+          idempotencyKey,
+          payload: payloadForHash,
+          operation: async () => {
+            if (idempotencyKey) {
+              const duplicate = await tx.financialTransaction.findUnique({
+                where: {
+                  financialAccountId_idempotencyKey: {
+                    financialAccountId,
+                    idempotencyKey,
+                  },
+                },
+              });
+              if (duplicate) {
+                throw new ConflictException(
+                  `Duplicate transaction prevented (idempotencyKey "${idempotencyKey}" already used).`,
+                );
+              }
+            }
+
+            const now = new Date();
+            const isPosted = Boolean(dto.postImmediately);
+
+            const createdTx = await tx.financialTransaction.create({
+              data: {
                 financialAccountId,
+                transactionNumber: txNumber,
+                category: dto.category,
+                status: isPosted ? TransactionStatus.POSTED : TransactionStatus.DRAFT,
+                amount: new Prisma.Decimal(txAmount.toFixed(4)),
+                currency: accountContext.currency,
+                paymentMethod: dto.paymentMethod ?? null,
+                externalReference: dto.externalReference?.trim() || null,
+                description: dto.description.trim(),
+                transactionDate: new Date(dto.transactionDate),
+                recordedById: actorUserId,
+                approvedById: isPosted ? actorUserId : null,
+                postedAt: isPosted ? now : null,
                 idempotencyKey,
               },
-            },
-          });
-          if (duplicate) {
-            throw new ConflictException(
-              `Duplicate transaction prevented (idempotencyKey "${idempotencyKey}" already used).`,
-            );
-          }
-        }
+            });
 
-        const now = new Date();
-        const isPosted = Boolean(dto.postImmediately);
+            if (dto.referenceTransactionId) {
+              await tx.transactionReference.create({
+                data: {
+                  transactionId: createdTx.id,
+                  provider: ADJUSTMENT_REF_PROVIDER,
+                  referenceCode: dto.referenceTransactionId,
+                },
+              });
+            }
 
-        const createdTx = await tx.financialTransaction.create({
-          data: {
-            financialAccountId,
-            transactionNumber: txNumber,
-            category: dto.category,
-            status: isPosted ? TransactionStatus.POSTED : TransactionStatus.DRAFT,
-            amount: new Prisma.Decimal(txAmount.toFixed(4)),
-            currency: accountContext.currency,
-            paymentMethod: dto.paymentMethod ?? null,
-            externalReference: dto.externalReference?.trim() || null,
-            description: dto.description.trim(),
-            transactionDate: new Date(dto.transactionDate),
-            recordedById: actorUserId,
-            approvedById: isPosted ? actorUserId : null,
-            postedAt: isPosted ? now : null,
-            idempotencyKey,
+            if (isPosted) {
+              const entry = await this.createJournalEntryForTransaction(
+                tx,
+                financialAccountId,
+                createdTx.id,
+                createdTx.description,
+                accountContext.currency,
+                actorUserId,
+                now,
+                dto.lines,
+              );
+
+              await this.auditService.log(
+                {
+                  actorUserId,
+                  groupId: accountContext.groupId,
+                  financialAccountId,
+                  action:
+                    dto.category === TransactionCategory.ADJUSTMENT
+                      ? 'TRANSACTION_ADJUSTMENT_POSTED'
+                      : 'TRANSACTION_POSTED',
+                  resourceType: 'FinancialTransaction',
+                  resourceId: createdTx.id,
+                  newValues: {
+                    transactionNumber: createdTx.transactionNumber,
+                    amount: formatMoneyString(txAmount),
+                    entryNumber: entry.entryNumber,
+                  },
+                },
+                tx,
+              );
+            } else {
+              await tx.transactionReference.create({
+                data: {
+                  transactionId: createdTx.id,
+                  provider: PROPOSED_JOURNAL_PROVIDER,
+                  referenceCode: txNumber,
+                  rawPayload: dto.lines as unknown as Prisma.InputJsonValue,
+                },
+              });
+
+              await this.auditService.log(
+                {
+                  actorUserId,
+                  groupId: accountContext.groupId,
+                  financialAccountId,
+                  action: 'TRANSACTION_DRAFT_CREATED',
+                  resourceType: 'FinancialTransaction',
+                  resourceId: createdTx.id,
+                  newValues: {
+                    transactionNumber: createdTx.transactionNumber,
+                    amount: formatMoneyString(txAmount),
+                  },
+                },
+                tx,
+              );
+            }
+
+            return createdTx.id;
           },
         });
-
-        if (dto.referenceTransactionId) {
-          await tx.transactionReference.create({
-            data: {
-              transactionId: createdTx.id,
-              provider: ADJUSTMENT_REF_PROVIDER,
-              referenceCode: dto.referenceTransactionId,
-            },
-          });
-        }
-
-        if (isPosted) {
-          const entry = await this.createJournalEntryForTransaction(
-            tx,
-            financialAccountId,
-            createdTx.id,
-            createdTx.description,
-            accountContext.currency,
-            actorUserId,
-            now,
-            dto.lines,
-          );
-
-          await this.auditService.log(
-            {
-              actorUserId,
-              groupId: accountContext.groupId,
-              financialAccountId,
-              action:
-                dto.category === TransactionCategory.ADJUSTMENT
-                  ? 'TRANSACTION_ADJUSTMENT_POSTED'
-                  : 'TRANSACTION_POSTED',
-              resourceType: 'FinancialTransaction',
-              resourceId: createdTx.id,
-              newValues: {
-                transactionNumber: createdTx.transactionNumber,
-                amount: formatMoneyString(txAmount),
-                entryNumber: entry.entryNumber,
-              },
-            },
-            tx,
-          );
-        } else {
-          await tx.transactionReference.create({
-            data: {
-              transactionId: createdTx.id,
-              provider: PROPOSED_JOURNAL_PROVIDER,
-              referenceCode: txNumber,
-              rawPayload: dto.lines as unknown as Prisma.InputJsonValue,
-            },
-          });
-
-          await this.auditService.log(
-            {
-              actorUserId,
-              groupId: accountContext.groupId,
-              financialAccountId,
-              action: 'TRANSACTION_DRAFT_CREATED',
-              resourceType: 'FinancialTransaction',
-              resourceId: createdTx.id,
-              newValues: {
-                transactionNumber: createdTx.transactionNumber,
-                amount: formatMoneyString(txAmount),
-              },
-            },
-            tx,
-          );
-        }
-
-        return createdTx.id;
       },
       { maxWait: 10000, timeout: 20000 },
     );
@@ -766,11 +786,20 @@ export class LedgerService {
         if (contribution.pledgeId && tx.pledge) {
           const pledge = await tx.pledge.findUnique({ where: { id: contribution.pledgeId } });
           if (pledge) {
+            const allocatedRaw = contribution.allocatedToPledgeAmount
+              ? toDecimal(contribution.allocatedToPledgeAmount.toString())
+              : new Decimal(0);
+            const unallocatedRaw = contribution.unallocatedAmount
+              ? toDecimal(contribution.unallocatedAmount.toString())
+              : new Decimal(0);
+            const hasAllocationBreakdown = allocatedRaw.plus(unallocatedRaw).greaterThan(0);
+            const rollbackAmount = hasAllocationBreakdown
+              ? allocatedRaw
+              : toDecimal(contribution.amount.toString());
+
             const nextFulfilled = Decimal.max(
               new Decimal(0),
-              toDecimal(pledge.fulfilledAmount.toString()).minus(
-                toDecimal(contribution.amount.toString()),
-              ),
+              toDecimal(pledge.fulfilledAmount.toString()).minus(rollbackAmount),
             );
             const target = toDecimal(pledge.amount.toString());
             const nextStatus = nextFulfilled.lessThanOrEqualTo(0)
@@ -938,6 +967,15 @@ export class LedgerService {
       });
     }
 
+    const accountConfig = this.prisma.accountConfiguration
+      ? await this.prisma.accountConfiguration.findUnique({
+          where: { financialAccountId },
+          select: { reconciliationPolicy: true },
+        })
+      : null;
+    const reconciliationPolicy =
+      accountConfig?.reconciliationPolicy ?? ReconciliationPolicy.EXTERNAL_RECONCILIATION_OPTIONAL;
+
     const [
       unpostedCount,
       unreconciledCount,
@@ -945,6 +983,7 @@ export class LedgerService {
       paidExpensesMissingTx,
       paidWelfareMissingTx,
       reversedContributionsNotSynced,
+      pledgeRows,
     ] = await Promise.all([
       this.prisma.financialTransaction.count({
         where: {
@@ -986,7 +1025,17 @@ export class LedgerService {
           transaction: { status: TransactionStatus.REVERSED },
         },
       }),
+      this.prisma.pledge?.findMany
+        ? this.prisma.pledge.findMany({
+            where: { financialAccountId },
+            select: { id: true, amount: true, fulfilledAmount: true },
+          })
+        : Promise.resolve([]),
     ]);
+
+    const overAllocatedPledges = pledgeRows.filter((p) =>
+      toDecimal(p.fulfilledAmount.toString()).greaterThan(toDecimal(p.amount.toString())),
+    );
 
     if (paidExpensesMissingTx > 0) {
       issues.push({
@@ -1009,7 +1058,17 @@ export class LedgerService {
         message: `${reversedContributionsNotSynced} contribution(s) have a REVERSED ledger transaction but operational status is not REVERSED.`,
       });
     }
-    if (openReconDiscrepancies > 0) {
+    if (overAllocatedPledges.length > 0) {
+      issues.push({
+        severity: 'WARNING',
+        code: 'PLEDGE_OVER_ALLOCATION_ANOMALY',
+        message: `${overAllocatedPledges.length} pledge(s) have fulfilledAmount exceeding pledged amount (historical anomaly for review).`,
+      });
+    }
+    if (
+      reconciliationPolicy !== ReconciliationPolicy.INTERNAL_ONLY &&
+      openReconDiscrepancies > 0
+    ) {
       issues.push({
         severity: 'WARNING',
         code: 'OPEN_RECONCILIATION_DISCREPANCIES',
@@ -1023,16 +1082,26 @@ export class LedgerService {
         message: `${unpostedCount} draft/submitted transaction(s) are awaiting posting.`,
       });
     }
-    if (unreconciledCount > 0) {
+    if (reconciliationPolicy === ReconciliationPolicy.EXTERNAL_RECONCILIATION_OPTIONAL && unreconciledCount > 0) {
       issues.push({
         severity: 'INFO',
         code: 'AWAITING_EXTERNAL_RECONCILIATION',
-        message: `${unreconciledCount} posted transaction(s) are awaiting external statement reconciliation.`,
+        message: `${unreconciledCount} posted transaction(s) are awaiting optional external statement reconciliation.`,
+      });
+    } else if (
+      reconciliationPolicy === ReconciliationPolicy.EXTERNAL_RECONCILIATION_REQUIRED &&
+      unreconciledCount > 0
+    ) {
+      issues.push({
+        severity: 'WARNING',
+        code: 'EXTERNAL_RECONCILIATION_REQUIRED',
+        message: `External reconciliation is required: ${unreconciledCount} posted transaction(s) await statement reconciliation.`,
       });
     }
 
     return {
       isHealthy: !issues.some((i) => i.severity === 'ERROR'),
+      reconciliationPolicy,
       recordedBalance: ledgerSummary.recordedBalance,
       isLedgerBalanced: ledgerSummary.isBalanced,
       summary: {
@@ -1042,14 +1111,22 @@ export class LedgerService {
         paidExpensesMissingTx,
         paidWelfareMissingTx,
         reversedContributionsNotSynced,
+        overAllocatedPledgeCount: overAllocatedPledges.length,
       },
       issues,
     };
   }
 
-  async listTransactions(financialAccountId: string) {
+  async listTransactions(
+    financialAccountId: string,
+    options?: { limit?: number; offset?: number },
+  ) {
+    const take = Math.min(Math.max(options?.limit ?? 100, 1), 200);
+    const skip = Math.max(options?.offset ?? 0, 0);
     return this.prisma.financialTransaction.findMany({
       where: { financialAccountId },
+      take,
+      skip,
       include: {
         recordedBy: { select: { id: true, fullName: true, email: true } },
         approvedBy: { select: { id: true, fullName: true, email: true } },
