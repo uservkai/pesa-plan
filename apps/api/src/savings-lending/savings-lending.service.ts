@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   AccountStatus,
@@ -20,8 +21,10 @@ import {
 } from '@prisma/client';
 import Decimal from 'decimal.js';
 import { AuditService } from '../audit/audit.service';
+import { IdempotencyService } from '../common/idempotency/idempotency.service';
 import { formatMoneyString, toDecimal } from '../common/money/money.util';
 import { LedgerService } from '../ledger/ledger.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ActiveAccountContext } from '../rbac/rbac.service';
 import {
@@ -47,11 +50,19 @@ const DEFAULT_SAVINGS_RULES: SavingsWithdrawalRules = {
 
 @Injectable()
 export class SavingsLendingService {
+  private fallbackIdempotency?: IdempotencyService;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly ledgerService: LedgerService,
     private readonly auditService: AuditService,
+    @Optional() private readonly idempotencyService?: IdempotencyService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
+
+  private get idempotency(): IdempotencyService {
+    return this.idempotencyService ?? (this.fallbackIdempotency ??= new IdempotencyService());
+  }
 
   // ==========================================================================
   // SAVINGS
@@ -144,63 +155,75 @@ export class SavingsLendingService {
 
     return this.prisma.$transaction(
       async (tx) => {
-        const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
+        if (dto.idempotencyKey) {
+          await this.ledgerService.acquireAccountLock(tx, accountId);
+        }
+        const { idempotencyKey: _ignoredKey, ...payloadForHash } = dto;
+        return this.idempotency.executeInTx(tx, {
           financialAccountId: accountId,
-          groupId: context.groupId,
-          currency: context.currency,
-          actorUserId,
-          category: TransactionCategory.SAVINGS_DEPOSIT,
-          amount,
-          description: 'Member savings deposit',
-          transactionDate: txDate,
-          paymentMethod: dto.paymentMethod,
-          externalReference: dto.paymentReference,
+          scope: 'SAVINGS_DEPOSIT',
           idempotencyKey: dto.idempotencyKey,
-          lines: [
-            {
-              ledgerCode: assetCode,
-              debitAmount: amount,
-              creditAmount: new Decimal(0),
-              memo: `Savings deposit (${dto.paymentMethod})`,
-            },
-            {
-              ledgerCode: '2000',
-              debitAmount: new Decimal(0),
-              creditAmount: amount,
-              memo: 'Member savings liability',
-            },
-          ],
+          payload: payloadForHash,
+          operation: async () => {
+            const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
+              financialAccountId: accountId,
+              groupId: context.groupId,
+              currency: context.currency,
+              actorUserId,
+              category: TransactionCategory.SAVINGS_DEPOSIT,
+              amount,
+              description: 'Member savings deposit',
+              transactionDate: txDate,
+              paymentMethod: dto.paymentMethod,
+              externalReference: dto.paymentReference,
+              idempotencyKey: dto.idempotencyKey,
+              lines: [
+                {
+                  ledgerCode: assetCode,
+                  debitAmount: amount,
+                  creditAmount: new Decimal(0),
+                  memo: `Savings deposit (${dto.paymentMethod})`,
+                },
+                {
+                  ledgerCode: '2000',
+                  debitAmount: new Decimal(0),
+                  creditAmount: amount,
+                  memo: 'Member savings liability',
+                },
+              ],
+            });
+
+            const record = await tx.savingsRecord.create({
+              data: {
+                financialAccountId: accountId,
+                userId: targetUserId,
+                transactionId: ledgerTx.id,
+                type: SavingsRecordType.DEPOSIT,
+                amount: new Prisma.Decimal(amount.toFixed(4)),
+                recordedById: actorUserId,
+              },
+              include: {
+                user: { select: { id: true, fullName: true, email: true } },
+                transaction: { select: { id: true, transactionNumber: true, status: true } },
+              },
+            });
+
+            await this.auditService.log(
+              {
+                actorUserId,
+                groupId: context.groupId,
+                financialAccountId: accountId,
+                action: 'SAVINGS_DEPOSIT_RECORDED',
+                resourceType: 'SavingsRecord',
+                resourceId: record.id,
+                newValues: { userId: targetUserId, amount: formatMoneyString(amount) },
+              },
+              tx,
+            );
+
+            return record;
+          },
         });
-
-        const record = await tx.savingsRecord.create({
-          data: {
-            financialAccountId: accountId,
-            userId: targetUserId,
-            transactionId: ledgerTx.id,
-            type: SavingsRecordType.DEPOSIT,
-            amount: new Prisma.Decimal(amount.toFixed(4)),
-            recordedById: actorUserId,
-          },
-          include: {
-            user: { select: { id: true, fullName: true, email: true } },
-            transaction: { select: { id: true, transactionNumber: true, status: true } },
-          },
-        });
-
-        await this.auditService.log(
-          {
-            actorUserId,
-            groupId: context.groupId,
-            financialAccountId: accountId,
-            action: 'SAVINGS_DEPOSIT_RECORDED',
-            resourceType: 'SavingsRecord',
-            resourceId: record.id,
-            newValues: { userId: targetUserId, amount: formatMoneyString(amount) },
-          },
-          tx,
-        );
-
-        return record;
       },
       { maxWait: 10000, timeout: 20000 },
     );
@@ -301,88 +324,97 @@ export class SavingsLendingService {
       async (tx) => {
         await this.ledgerService.acquireAccountLock(tx, accountId);
 
-        const existingRecords = await tx.savingsRecord.findMany({
-          where: {
-            financialAccountId: accountId,
-            userId: targetUserId,
-            transaction: { status: TransactionStatus.POSTED },
-          },
-          select: { type: true, amount: true },
-        });
-        const currentBalance = existingRecords.reduce((acc, r) => {
-          const val = toDecimal(r.amount.toString());
-          return r.type === SavingsRecordType.DEPOSIT ? acc.plus(val) : acc.minus(val);
-        }, new Decimal(0));
-
-        if (currentBalance.lessThan(amount)) {
-          throw new BadRequestException(
-            `Insufficient savings balance (${formatMoneyString(currentBalance)}) for withdrawal of ${formatMoneyString(amount)}.`,
-          );
-        }
-        const remainingAfter = currentBalance.minus(amount);
-        if (remainingAfter.lessThan(minRemaining)) {
-          throw new BadRequestException(
-            `Withdrawal violates minimum remaining savings balance of ${formatMoneyString(minRemaining)}.`,
-          );
-        }
-
-        const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
+        const { idempotencyKey: _ignoredKey, ...payloadForHash } = dto;
+        return this.idempotency.executeInTx(tx, {
           financialAccountId: accountId,
-          groupId: context.groupId,
-          currency: context.currency,
-          actorUserId,
-          category: TransactionCategory.WITHDRAWAL,
-          amount,
-          description: 'Member savings withdrawal',
-          transactionDate: txDate,
-          paymentMethod: dto.paymentMethod,
-          externalReference: dto.paymentReference,
+          scope: 'SAVINGS_WITHDRAWAL',
           idempotencyKey: dto.idempotencyKey,
-          lines: [
-            {
-              ledgerCode: '2000',
-              debitAmount: amount,
-              creditAmount: new Decimal(0),
-              memo: 'Member savings withdrawal',
-            },
-            {
-              ledgerCode: assetCode,
-              debitAmount: new Decimal(0),
-              creditAmount: amount,
-              memo: `Savings withdrawal payout (${dto.paymentMethod})`,
-            },
-          ],
+          payload: payloadForHash,
+          operation: async () => {
+            const existingRecords = await tx.savingsRecord.findMany({
+              where: {
+                financialAccountId: accountId,
+                userId: targetUserId,
+                transaction: { status: TransactionStatus.POSTED },
+              },
+              select: { type: true, amount: true },
+            });
+            const currentBalance = existingRecords.reduce((acc, r) => {
+              const val = toDecimal(r.amount.toString());
+              return r.type === SavingsRecordType.DEPOSIT ? acc.plus(val) : acc.minus(val);
+            }, new Decimal(0));
+
+            if (currentBalance.lessThan(amount)) {
+              throw new BadRequestException(
+                `Insufficient savings balance (${formatMoneyString(currentBalance)}) for withdrawal of ${formatMoneyString(amount)}.`,
+              );
+            }
+            const remainingAfter = currentBalance.minus(amount);
+            if (remainingAfter.lessThan(minRemaining)) {
+              throw new BadRequestException(
+                `Withdrawal violates minimum remaining savings balance of ${formatMoneyString(minRemaining)}.`,
+              );
+            }
+
+            const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
+              financialAccountId: accountId,
+              groupId: context.groupId,
+              currency: context.currency,
+              actorUserId,
+              category: TransactionCategory.WITHDRAWAL,
+              amount,
+              description: 'Member savings withdrawal',
+              transactionDate: txDate,
+              paymentMethod: dto.paymentMethod,
+              externalReference: dto.paymentReference,
+              idempotencyKey: dto.idempotencyKey,
+              lines: [
+                {
+                  ledgerCode: '2000',
+                  debitAmount: amount,
+                  creditAmount: new Decimal(0),
+                  memo: 'Member savings withdrawal',
+                },
+                {
+                  ledgerCode: assetCode,
+                  debitAmount: new Decimal(0),
+                  creditAmount: amount,
+                  memo: `Savings withdrawal payout (${dto.paymentMethod})`,
+                },
+              ],
+            });
+
+            const record = await tx.savingsRecord.create({
+              data: {
+                financialAccountId: accountId,
+                userId: targetUserId,
+                transactionId: ledgerTx.id,
+                type: SavingsRecordType.WITHDRAWAL,
+                amount: new Prisma.Decimal(amount.toFixed(4)),
+                recordedById: actorUserId,
+              },
+              include: {
+                user: { select: { id: true, fullName: true, email: true } },
+                transaction: { select: { id: true, transactionNumber: true, status: true } },
+              },
+            });
+
+            await this.auditService.log(
+              {
+                actorUserId,
+                groupId: context.groupId,
+                financialAccountId: accountId,
+                action: 'SAVINGS_WITHDRAWAL_RECORDED',
+                resourceType: 'SavingsRecord',
+                resourceId: record.id,
+                newValues: { userId: targetUserId, amount: formatMoneyString(amount) },
+              },
+              tx,
+            );
+
+            return record;
+          },
         });
-
-        const record = await tx.savingsRecord.create({
-          data: {
-            financialAccountId: accountId,
-            userId: targetUserId,
-            transactionId: ledgerTx.id,
-            type: SavingsRecordType.WITHDRAWAL,
-            amount: new Prisma.Decimal(amount.toFixed(4)),
-            recordedById: actorUserId,
-          },
-          include: {
-            user: { select: { id: true, fullName: true, email: true } },
-            transaction: { select: { id: true, transactionNumber: true, status: true } },
-          },
-        });
-
-        await this.auditService.log(
-          {
-            actorUserId,
-            groupId: context.groupId,
-            financialAccountId: accountId,
-            action: 'SAVINGS_WITHDRAWAL_RECORDED',
-            resourceType: 'SavingsRecord',
-            resourceId: record.id,
-            newValues: { userId: targetUserId, amount: formatMoneyString(amount) },
-          },
-          tx,
-        );
-
-        return record;
       },
       { maxWait: 10000, timeout: 20000 },
     );
@@ -636,6 +668,27 @@ export class SavingsLendingService {
           tx,
         );
 
+        if (this.notificationsService && app.applicantUserId !== actorUserId) {
+          await this.notificationsService.create(
+            {
+              userId: app.applicantUserId,
+              groupId: context.groupId,
+              financialAccountId: accountId,
+              type: 'LOAN_DECISION',
+              title:
+                dto.decision === 'APPROVED'
+                  ? 'Loan Application Approved'
+                  : 'Loan Application Rejected',
+              message:
+                dto.decision === 'APPROVED'
+                  ? `Your loan application for ${context.currency} ${formatMoneyString(toDecimal(app.requestedAmount.toString()))} was approved.`
+                  : `Your loan application was rejected.${dto.reviewNotes ? ` Note: ${dto.reviewNotes.trim()}` : ''}`,
+              metadata: { applicationId: app.id, loanId: createdLoan?.id ?? null },
+            },
+            tx,
+          );
+        }
+
         return { application: updatedApp, loan: createdLoan };
       },
       { maxWait: 10000, timeout: 20000 },
@@ -682,10 +735,17 @@ export class SavingsLendingService {
       async (tx) => {
         await this.ledgerService.acquireAccountLock(tx, accountId);
 
-        const loan = await tx.loan.findFirst({
-          where: { id: loanId, financialAccountId: accountId },
-          include: { application: true },
-        });
+        const { idempotencyKey: _ignoredKey, ...payloadForHash } = dto;
+        return this.idempotency.executeInTx(tx, {
+          financialAccountId: accountId,
+          scope: `LOAN_DISBURSE:${loanId}`,
+          idempotencyKey: dto.idempotencyKey,
+          payload: payloadForHash,
+          operation: async () => {
+            const loan = await tx.loan.findFirst({
+              where: { id: loanId, financialAccountId: accountId },
+              include: { application: true },
+            });
         if (!loan) {
           throw new NotFoundException('Loan not found.');
         }
@@ -773,7 +833,24 @@ export class SavingsLendingService {
           tx,
         );
 
-        return updatedLoan;
+        if (this.notificationsService && loan.borrowerUserId !== actorUserId) {
+          await this.notificationsService.create(
+            {
+              userId: loan.borrowerUserId,
+              groupId: context.groupId,
+              financialAccountId: accountId,
+              type: 'LOAN_DISBURSED',
+              title: 'Loan Disbursed',
+              message: `Your approved loan of ${context.currency} ${formatMoneyString(principal)} has been disbursed.`,
+              metadata: { loanId: loan.id, transactionId: ledgerTx.id },
+            },
+            tx,
+          );
+        }
+
+            return updatedLoan;
+          },
+        });
       },
       { maxWait: 10000, timeout: 20000 },
     );
@@ -891,6 +968,21 @@ export class SavingsLendingService {
           tx,
         );
 
+        if (this.notificationsService && loan.borrowerUserId !== actorUserId) {
+          await this.notificationsService.create(
+            {
+              userId: loan.borrowerUserId,
+              groupId: context.groupId,
+              financialAccountId: accountId,
+              type: 'LOAN_REPAYMENT_REMINDER',
+              title: 'Loan Interest Assessed',
+              message: `Interest of ${context.currency} ${formatMoneyString(interestAmount)} was assessed on your loan. Outstanding interest: ${context.currency} ${formatMoneyString(nextOutstandingInterest)}.`,
+              metadata: { loanId: loan.id, assessmentId: assessment.id },
+            },
+            tx,
+          );
+        }
+
         return assessment;
       },
       { maxWait: 10000, timeout: 20000 },
@@ -916,10 +1008,17 @@ export class SavingsLendingService {
       async (tx) => {
         await this.ledgerService.acquireAccountLock(tx, accountId);
 
-        const loan = await tx.loan.findFirst({
-          where: { id: loanId, financialAccountId: accountId },
-          include: { schedules: { orderBy: { installmentNumber: 'asc' } } },
-        });
+        const { idempotencyKey: _ignoredKey, ...payloadForHash } = dto;
+        return this.idempotency.executeInTx(tx, {
+          financialAccountId: accountId,
+          scope: `LOAN_REPAYMENT:${loanId}`,
+          idempotencyKey: dto.idempotencyKey,
+          payload: payloadForHash,
+          operation: async () => {
+            const loan = await tx.loan.findFirst({
+              where: { id: loanId, financialAccountId: accountId },
+              include: { schedules: { orderBy: { installmentNumber: 'asc' } } },
+            });
         if (!loan) {
           throw new NotFoundException('Loan not found.');
         }
@@ -1073,7 +1172,9 @@ export class SavingsLendingService {
           tx,
         );
 
-        return repayment;
+            return repayment;
+          },
+        });
       },
       { maxWait: 10000, timeout: 20000 },
     );

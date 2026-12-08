@@ -58,6 +58,12 @@ export class CreateExpenseDto {
   @IsOptional()
   @IsDateString()
   requestedPaymentDate?: string;
+
+  @ApiPropertyOptional({ maxLength: 128 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  idempotencyKey?: string;
 }
 
 export class DecideExpenseDto {

@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   AccountStatus,
@@ -18,8 +19,10 @@ import {
 } from '@prisma/client';
 import Decimal from 'decimal.js';
 import { AuditService } from '../audit/audit.service';
+import { IdempotencyService } from '../common/idempotency/idempotency.service';
 import { formatMoneyString, toDecimal } from '../common/money/money.util';
 import { LedgerService } from '../ledger/ledger.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ActiveAccountContext } from '../rbac/rbac.service';
 import {
@@ -31,11 +34,19 @@ import {
 
 @Injectable()
 export class FundraisingService {
+  private fallbackIdempotency?: IdempotencyService;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly ledgerService: LedgerService,
     private readonly auditService: AuditService,
+    @Optional() private readonly idempotencyService?: IdempotencyService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
+
+  private get idempotency(): IdempotencyService {
+    return this.idempotencyService ?? (this.fallbackIdempotency ??= new IdempotencyService());
+  }
 
   async getFundraisingSummary(
     accountId: string,
@@ -115,7 +126,7 @@ export class FundraisingService {
 
     const completionPercentage = targetAmount.greaterThan(0)
       ? totalReceived.div(targetAmount).times(100).toDecimalPlaces(2).toFixed(2)
-      : '0.00';
+      : null;
 
     return {
       financialAccountId: account.id,
@@ -324,6 +335,36 @@ export class FundraisingService {
           tx,
         );
 
+        if (this.notificationsService) {
+          if (targetMemberId && targetMemberId !== actorUserId) {
+            await this.notificationsService.create(
+              {
+                userId: targetMemberId,
+                groupId: context.groupId,
+                financialAccountId: accountId,
+                type: 'PLEDGE_UPDATED',
+                title: 'New Pledge Recorded',
+                message: `A pledge of ${context.currency} ${formatMoneyString(amount)} was recorded under your name.`,
+                metadata: { pledgeId: pledge.id },
+              },
+              tx,
+            );
+          }
+          await this.notificationsService.notifyAccountMembers(
+            accountId,
+            {
+              groupId: context.groupId,
+              excludeUserId: actorUserId,
+              requiredPermission: 'VIEW_SUMMARY',
+              type: 'PLEDGE_UPDATED',
+              title: 'New Fundraising Pledge',
+              message: `${pledge.pledgerName} pledged ${context.currency} ${formatMoneyString(amount)}.`,
+              metadata: { pledgeId: pledge.id },
+            },
+            tx,
+          );
+        }
+
         return pledge;
       },
       { maxWait: 10000, timeout: 20000 },
@@ -372,6 +413,22 @@ export class FundraisingService {
           },
           tx,
         );
+
+        if (this.notificationsService && pledge.memberUserId && pledge.memberUserId !== actorUserId) {
+          await this.notificationsService.create(
+            {
+              userId: pledge.memberUserId,
+              groupId: context.groupId,
+              financialAccountId: accountId,
+              type: 'PLEDGE_UPDATED',
+              title: 'Pledge Cancelled',
+              message: `Your pledge of ${context.currency} ${formatMoneyString(toDecimal(pledge.amount.toString()))} was cancelled.`,
+              metadata: { pledgeId: pledge.id },
+            },
+            tx,
+          );
+        }
+
         return updated;
       },
       { maxWait: 10000, timeout: 20000 },
@@ -437,109 +494,177 @@ export class FundraisingService {
       async (tx) => {
         await this.ledgerService.acquireAccountLock(tx, accountId);
 
-        let pledge = null;
-        if (dto.pledgeId) {
-          pledge = await tx.pledge.findFirst({
-            where: { id: dto.pledgeId, financialAccountId: accountId },
-          });
-          if (!pledge) {
-            throw new NotFoundException('Linked pledge not found in this financial account.');
-          }
-          if (pledge.status === PledgeStatus.CANCELLED) {
-            throw new BadRequestException('Cannot record a contribution against a cancelled pledge.');
-          }
-        }
-
-        const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
+        const { idempotencyKey: _ignoredKey, ...payloadForHash } = dto;
+        return this.idempotency.executeInTx(tx, {
           financialAccountId: accountId,
-          groupId: context.groupId,
-          currency: context.currency,
-          actorUserId,
-          category: pledge
-            ? TransactionCategory.PLEDGE_FULFILMENT
-            : TransactionCategory.CONTRIBUTION,
-          amount,
-          description:
-            dto.notes?.trim() ||
-            `Fundraising contribution${contributorName ? ` from ${contributorName}` : ''}`,
-          transactionDate: new Date(dto.transactionDate),
-          paymentMethod: dto.paymentMethod,
-          externalReference: dto.paymentReference,
+          scope: 'FUNDRAISING_CONTRIBUTION',
           idempotencyKey: dto.idempotencyKey,
-          lines: [
-            {
-              ledgerCode: assetCode,
-              debitAmount: amount,
-              creditAmount: new Decimal(0),
-              memo: `Contribution receipt (${dto.paymentMethod})`,
-            },
-            {
-              ledgerCode: '4000',
-              debitAmount: new Decimal(0),
-              creditAmount: amount,
-              memo: 'Fundraising contribution income',
-            },
-          ],
+          payload: payloadForHash,
+          operation: async () => {
+            let pledge = null;
+            if (dto.pledgeId) {
+              pledge = await tx.pledge.findFirst({
+                where: { id: dto.pledgeId, financialAccountId: accountId },
+              });
+              if (!pledge) {
+                throw new NotFoundException('Linked pledge not found in this financial account.');
+              }
+              if (pledge.status === PledgeStatus.CANCELLED) {
+                throw new BadRequestException(
+                  'Cannot record a contribution against a cancelled pledge.',
+                );
+              }
+            }
+
+            let allocatedToPledge = new Decimal(0);
+            let unallocatedAmount = amount;
+            if (pledge) {
+              const pledgeAmount = toDecimal(pledge.amount.toString());
+              const currentFulfilled = toDecimal(pledge.fulfilledAmount.toString());
+              const outstanding = Decimal.max(new Decimal(0), pledgeAmount.minus(currentFulfilled));
+              allocatedToPledge = Decimal.min(amount, outstanding);
+              unallocatedAmount = amount.minus(allocatedToPledge);
+            }
+
+            const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
+              financialAccountId: accountId,
+              groupId: context.groupId,
+              currency: context.currency,
+              actorUserId,
+              category: pledge
+                ? TransactionCategory.PLEDGE_FULFILMENT
+                : TransactionCategory.CONTRIBUTION,
+              amount,
+              description:
+                dto.notes?.trim() ||
+                `Fundraising contribution${contributorName ? ` from ${contributorName}` : ''}`,
+              transactionDate: new Date(dto.transactionDate),
+              paymentMethod: dto.paymentMethod,
+              externalReference: dto.paymentReference,
+              idempotencyKey: dto.idempotencyKey,
+              lines: [
+                {
+                  ledgerCode: assetCode,
+                  debitAmount: amount,
+                  creditAmount: new Decimal(0),
+                  memo: `Contribution receipt (${dto.paymentMethod})`,
+                },
+                {
+                  ledgerCode: '4000',
+                  debitAmount: new Decimal(0),
+                  creditAmount: amount,
+                  memo: 'Fundraising contribution income',
+                },
+              ],
+            });
+
+            const contribution = await tx.contribution.create({
+              data: {
+                financialAccountId: accountId,
+                pledgeId: pledge?.id ?? null,
+                transactionId: ledgerTx.id,
+                contributorUserId,
+                contributorType,
+                contributorName,
+                amount: new Prisma.Decimal(amount.toFixed(4)),
+                allocatedToPledgeAmount: new Prisma.Decimal(allocatedToPledge.toFixed(4)),
+                unallocatedAmount: new Prisma.Decimal(unallocatedAmount.toFixed(4)),
+                currency: context.currency,
+                paymentMethod: dto.paymentMethod,
+                paymentReference: dto.paymentReference?.trim() || null,
+                transactionDate: new Date(dto.transactionDate),
+                recordedById: actorUserId,
+                verificationStatus: VerificationStatus.RECORDED,
+                notes: dto.notes?.trim() || null,
+              },
+              include: {
+                contributor: { select: { id: true, fullName: true, email: true } },
+                transaction: { select: { id: true, transactionNumber: true, status: true } },
+                pledge: { select: { id: true, amount: true, fulfilledAmount: true, status: true } },
+              },
+            });
+
+            if (pledge) {
+              const pledgeAmount = toDecimal(pledge.amount.toString());
+              const newFulfilled = toDecimal(pledge.fulfilledAmount.toString()).plus(
+                allocatedToPledge,
+              );
+              const nextStatus = newFulfilled.greaterThanOrEqualTo(pledgeAmount)
+                ? PledgeStatus.FULFILLED
+                : newFulfilled.greaterThan(0)
+                  ? PledgeStatus.PARTIALLY_FULFILLED
+                  : PledgeStatus.PENDING;
+
+              await tx.pledge.update({
+                where: { id: pledge.id },
+                data: {
+                  fulfilledAmount: new Prisma.Decimal(newFulfilled.toFixed(4)),
+                  status: nextStatus,
+                },
+              });
+            }
+
+            await this.auditService.log(
+              {
+                actorUserId,
+                groupId: context.groupId,
+                financialAccountId: accountId,
+                action: 'CONTRIBUTION_RECORDED',
+                resourceType: 'Contribution',
+                resourceId: contribution.id,
+                newValues: {
+                  amount: formatMoneyString(amount),
+                  allocatedToPledgeAmount: formatMoneyString(allocatedToPledge),
+                  unallocatedAmount: formatMoneyString(unallocatedAmount),
+                  pledgeId: pledge?.id ?? null,
+                  transactionId: ledgerTx.id,
+                },
+              },
+              tx,
+            );
+
+            if (this.notificationsService) {
+              const acctMeta = await tx.financialAccount.findUnique({
+                where: { id: accountId },
+                select: { name: true, contributionVisibility: true },
+              });
+              const isPrivate =
+                acctMeta?.contributionVisibility === ContributionVisibility.PRIVATE;
+              const accountLabel = acctMeta?.name ?? 'Fundraising Account';
+
+              if (contributorUserId && contributorUserId !== actorUserId) {
+                await this.notificationsService.create(
+                  {
+                    userId: contributorUserId,
+                    groupId: context.groupId,
+                    financialAccountId: accountId,
+                    type: 'CONTRIBUTION_RECORDED',
+                    title: `Contribution Recorded: ${accountLabel}`,
+                    message: `Your contribution of ${context.currency} ${formatMoneyString(amount)} was recorded.`,
+                  },
+                  tx,
+                );
+              }
+
+              await this.notificationsService.notifyAccountMembers(
+                accountId,
+                {
+                  groupId: context.groupId,
+                  excludeUserId: actorUserId,
+                  requiredPermission: isPrivate ? 'VIEW_MEMBER_CONTRIBUTIONS' : 'VIEW_SUMMARY',
+                  type: 'CONTRIBUTION_RECORDED',
+                  title: `New Contribution: ${accountLabel}`,
+                  message: isPrivate
+                    ? `A new contribution was recorded in ${accountLabel}.`
+                    : `${contributorName ?? 'A contributor'} contributed ${context.currency} ${formatMoneyString(amount)} to ${accountLabel}.`,
+                },
+                tx,
+              );
+            }
+
+            return contribution;
+          },
         });
-
-        const contribution = await tx.contribution.create({
-          data: {
-            financialAccountId: accountId,
-            pledgeId: pledge?.id ?? null,
-            transactionId: ledgerTx.id,
-            contributorUserId,
-            contributorType,
-            contributorName,
-            amount: new Prisma.Decimal(amount.toFixed(4)),
-            currency: context.currency,
-            paymentMethod: dto.paymentMethod,
-            paymentReference: dto.paymentReference?.trim() || null,
-            transactionDate: new Date(dto.transactionDate),
-            recordedById: actorUserId,
-            verificationStatus: VerificationStatus.RECORDED,
-            notes: dto.notes?.trim() || null,
-          },
-          include: {
-            contributor: { select: { id: true, fullName: true, email: true } },
-            transaction: { select: { id: true, transactionNumber: true, status: true } },
-            pledge: { select: { id: true, amount: true, fulfilledAmount: true, status: true } },
-          },
-        });
-
-        if (pledge) {
-          const newFulfilled = toDecimal(pledge.fulfilledAmount.toString()).plus(amount);
-          const pledgeAmount = toDecimal(pledge.amount.toString());
-          const nextStatus = newFulfilled.greaterThanOrEqualTo(pledgeAmount)
-            ? PledgeStatus.FULFILLED
-            : PledgeStatus.PARTIALLY_FULFILLED;
-
-          await tx.pledge.update({
-            where: { id: pledge.id },
-            data: {
-              fulfilledAmount: new Prisma.Decimal(newFulfilled.toFixed(4)),
-              status: nextStatus,
-            },
-          });
-        }
-
-        await this.auditService.log(
-          {
-            actorUserId,
-            groupId: context.groupId,
-            financialAccountId: accountId,
-            action: 'CONTRIBUTION_RECORDED',
-            resourceType: 'Contribution',
-            resourceId: contribution.id,
-            newValues: {
-              amount: formatMoneyString(amount),
-              pledgeId: pledge?.id ?? null,
-              transactionId: ledgerTx.id,
-            },
-          },
-          tx,
-        );
-
-        return contribution;
       },
       { maxWait: 10000, timeout: 20000 },
     );

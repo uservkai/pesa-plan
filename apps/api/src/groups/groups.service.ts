@@ -5,6 +5,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   GroupMembershipStatus,
@@ -14,6 +15,7 @@ import {
   RoleScope,
 } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ActiveGroupContext, RbacService } from '../rbac/rbac.service';
 import {
@@ -32,6 +34,7 @@ export class GroupsService {
     private readonly prisma: PrismaService,
     private readonly rbacService: RbacService,
     private readonly auditService: AuditService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
   async createGroup(userId: string, dto: CreateGroupDto) {
@@ -681,6 +684,20 @@ export class GroupsService {
         tx,
       );
 
+      if (this.notificationsService && existingUser && existingUser.id !== actorUserId) {
+        await this.notificationsService.create(
+          {
+            userId: existingUser.id,
+            groupId,
+            type: 'GROUP_INVITATION',
+            title: `Group Invitation: ${created.group.name}`,
+            message: `You have been invited to join ${created.group.name} as ${created.role.name}.`,
+            metadata: { invitationId: created.id, inviteCode: created.inviteCode },
+          },
+          tx,
+        );
+      }
+
       return created;
     });
 
@@ -946,6 +963,21 @@ export class GroupsService {
         tx,
       );
 
+      if (this.notificationsService) {
+        await this.notificationsService.notifyGroupMembers(
+          invitation.groupId,
+          {
+            excludeUserId: userId,
+            requiredPermission: 'MANAGE_MEMBERS',
+            type: 'MEMBERSHIP_REQUEST_CREATED',
+            title: `New Join Request: ${request.group.name}`,
+            message: `A user requested to join ${request.group.name} using an invite code.`,
+            metadata: { requestId: request.id },
+          },
+          tx,
+        );
+      }
+
       return request;
     });
   }
@@ -1025,6 +1057,20 @@ export class GroupsService {
         tx,
       );
 
+      if (this.notificationsService && reqRecord.userId !== actorUserId) {
+        await this.notificationsService.create(
+          {
+            userId: reqRecord.userId,
+            groupId,
+            type: 'MEMBERSHIP_DECISION',
+            title: 'Membership Request Approved',
+            message: `Your request to join the group was approved with role ${role.name}.`,
+            metadata: { requestId: reqRecord.id, decision: 'APPROVED' },
+          },
+          tx,
+        );
+      }
+
       return membership;
     });
   }
@@ -1065,6 +1111,22 @@ export class GroupsService {
         },
         tx,
       );
+
+      if (this.notificationsService && reqRecord.userId !== actorUserId) {
+        await this.notificationsService.create(
+          {
+            userId: reqRecord.userId,
+            groupId,
+            type: 'MEMBERSHIP_DECISION',
+            title: 'Membership Request Declined',
+            message: dto.reviewNote?.trim()
+              ? `Your membership request was declined: ${dto.reviewNote.trim()}`
+              : 'Your membership request was declined.',
+            metadata: { requestId: reqRecord.id, decision: 'REJECTED' },
+          },
+          tx,
+        );
+      }
 
       return updated;
     });

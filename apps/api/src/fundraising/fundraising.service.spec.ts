@@ -241,4 +241,69 @@ describe('FundraisingService', () => {
       }),
     ).rejects.toThrow(ForbiddenException);
   });
+
+  it('allocates only the remaining pledge amount when a contribution exceeds it', async () => {
+    prisma.pledge.findFirst.mockResolvedValue({
+      id: 'pl-2',
+      financialAccountId: accountId,
+      amount: new Prisma.Decimal('3000.0000'),
+      fulfilledAmount: new Prisma.Decimal('2000.0000'),
+      status: PledgeStatus.PARTIALLY_FULFILLED,
+    });
+    prisma.contribution.create.mockImplementation(async ({ data }: any) => ({
+      id: 'ct-over',
+      ...data,
+    }));
+
+    const result = await service.recordContribution(accountId, actorUserId, activeCtx, {
+      pledgeId: 'pl-2',
+      amount: '1500.00',
+      paymentMethod: PaymentMethod.MPESA,
+      paymentReference: 'MPESA-OVER',
+      transactionDate: '2026-12-06T10:00:00.000Z',
+    });
+
+    expect(result.allocatedToPledgeAmount.toString()).toBe('1000');
+    expect(result.unallocatedAmount.toString()).toBe('500');
+    expect(prisma.pledge.update).toHaveBeenCalledWith({
+      where: { id: 'pl-2' },
+      data: {
+        fulfilledAmount: new Prisma.Decimal('3000.0000'),
+        status: PledgeStatus.FULFILLED,
+      },
+    });
+    expect(ledgerService.postAutomatedTransactionInTx).toHaveBeenCalledTimes(1);
+    expect(ledgerService.postAutomatedTransactionInTx).toHaveBeenCalledWith(
+      prisma,
+      expect.objectContaining({
+        amount: new Decimal('1500.00'),
+      }),
+    );
+  });
+
+  it('returns null completionPercentage when campaign has no target', async () => {
+    prisma.financialAccount.findUnique.mockResolvedValue({
+      id: accountId,
+      name: 'Harambee',
+      description: null,
+      currency: 'KES',
+      contributionVisibility: ContributionVisibility.TRANSPARENT,
+      fundraisingCampaign: null,
+    });
+    prisma.pledge.findMany = jest.fn().mockResolvedValue([]);
+    prisma.contribution.findMany = jest.fn().mockResolvedValue([
+      { amount: new Prisma.Decimal('500.0000'), contributorUserId: actorUserId },
+    ]);
+    (prisma as unknown as Record<string, unknown>).expense = {
+      findMany: jest.fn().mockResolvedValue([]),
+    };
+    ledgerService.getAccountLedgerSummary = jest.fn().mockResolvedValue({
+      recordedBalance: '500.00',
+    });
+
+    const summary = await service.getFundraisingSummary(accountId, actorUserId, activeCtx);
+    expect(summary.targetAmount).toBe('0.00');
+    expect(summary.totalReceived).toBe('500.00');
+    expect(summary.completionPercentage).toBeNull();
+  });
 });

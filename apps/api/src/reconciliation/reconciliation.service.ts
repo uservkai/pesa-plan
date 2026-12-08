@@ -3,9 +3,11 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  AccountStatus,
   ExternalTransactionReconStatus,
   Prisma,
   ReconciliationMatchStatus,
@@ -23,6 +25,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { AuditService } from '../audit/audit.service';
 import { formatMoneyString, toDecimal } from '../common/money/money.util';
+import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ActiveAccountContext } from '../rbac/rbac.service';
 import {
@@ -49,7 +52,16 @@ export class ReconciliationService {
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
     private readonly configService: ConfigService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
+
+  private ensureAccountActive(context: ActiveAccountContext) {
+    if (context.accountStatus !== AccountStatus.ACTIVE) {
+      throw new BadRequestException(
+        `Financial account must be ACTIVE for reconciliation modifications (current status: ${context.accountStatus}).`,
+      );
+    }
+  }
 
   // ==========================================================================
   // STATEMENT UPLOAD, PREVIEW, IMPORT & SECURE DOWNLOAD
@@ -62,6 +74,7 @@ export class ReconciliationService {
     file: { originalname: string; mimetype: string; size: number; buffer: Buffer },
     dto: UploadStatementDto,
   ) {
+    this.ensureAccountActive(context);
     if (!file || !file.buffer || file.buffer.length === 0) {
       throw new BadRequestException('A non-empty CSV or XLSX statement file is required.');
     }
@@ -221,6 +234,7 @@ export class ReconciliationService {
     context: ActiveAccountContext,
     dto: ConfirmImportDto,
   ) {
+    this.ensureAccountActive(context);
     const statement = await this.prisma.externalStatement.findFirst({
       where: { id: statementId, financialAccountId: accountId },
       include: { uploadedFile: true },
@@ -409,6 +423,7 @@ export class ReconciliationService {
     context: ActiveAccountContext,
     dto: CreateReconciliationSessionDto,
   ) {
+    this.ensureAccountActive(context);
     const periodStart = new Date(dto.periodStart);
     const periodEnd = new Date(dto.periodEnd);
     if (periodEnd < periodStart) {
@@ -493,6 +508,7 @@ export class ReconciliationService {
     context: ActiveAccountContext,
     dto: ManualMatchDto,
   ) {
+    this.ensureAccountActive(context);
     const [session, extTx, intTx] = await Promise.all([
       this.prisma.reconciliationSession.findFirst({
         where: { id: sessionId, financialAccountId: accountId },
@@ -612,6 +628,7 @@ export class ReconciliationService {
     context: ActiveAccountContext,
     dto: DecideMatchDto,
   ) {
+    this.ensureAccountActive(context);
     const match = await this.prisma.reconciliationMatch.findFirst({
       where: {
         id: matchId,
@@ -744,6 +761,7 @@ export class ReconciliationService {
     context: ActiveAccountContext,
     dto: DisputeExternalDto,
   ) {
+    this.ensureAccountActive(context);
     const [session, extTx] = await Promise.all([
       this.prisma.reconciliationSession.findFirst({
         where: { id: sessionId, financialAccountId: accountId },
@@ -777,6 +795,21 @@ export class ReconciliationService {
           },
           tx,
         );
+        if (this.notificationsService) {
+          await this.notificationsService.notifyAccountMembers(
+            accountId,
+            {
+              groupId: context.groupId,
+              excludeUserId: actorUserId,
+              requiredPermission: 'RECONCILE_TRANSACTIONS',
+              type: 'RECONCILIATION_DISCREPANCY',
+              title: 'Reconciliation Discrepancy Flagged',
+              message: `An external transaction (${extTx.reference ?? extTx.id}) was flagged as disputed: ${dto.reason.trim()}`,
+              metadata: { sessionId: session.id, externalTransactionId: extTx.id },
+            },
+            tx,
+          );
+        }
         return updated;
       },
       { maxWait: 10000, timeout: 20000 },
@@ -790,6 +823,7 @@ export class ReconciliationService {
     context: ActiveAccountContext,
     dto: CompleteReconciliationDto,
   ) {
+    this.ensureAccountActive(context);
     const detail = await this.buildSessionDetail(this.prisma, accountId, sessionId);
     const hasUnresolved =
       detail.unmatchedExternal.length > 0 ||
@@ -843,6 +877,25 @@ export class ReconciliationService {
           },
           tx,
         );
+
+        if (
+          this.notificationsService &&
+          nextStatus === ReconciliationSessionStatus.DISCREPANCY_DETECTED
+        ) {
+          await this.notificationsService.notifyAccountMembers(
+            accountId,
+            {
+              groupId: context.groupId,
+              excludeUserId: actorUserId,
+              requiredPermission: 'RECONCILE_TRANSACTIONS',
+              type: 'RECONCILIATION_DISCREPANCY',
+              title: 'Reconciliation Completed with Discrepancies',
+              message: `A reconciliation session completed with status DISCREPANCY_DETECTED (${detail.summary.unmatchedExternalCount} unmatched external, ${detail.summary.unmatchedInternalCount} unmatched internal).`,
+              metadata: { sessionId },
+            },
+            tx,
+          );
+        }
 
         return updated;
       },

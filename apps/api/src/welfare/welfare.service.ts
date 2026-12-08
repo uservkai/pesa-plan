@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   AccountStatus,
@@ -16,6 +17,7 @@ import {
 } from '@prisma/client';
 import Decimal from 'decimal.js';
 import { AuditService } from '../audit/audit.service';
+import { IdempotencyService } from '../common/idempotency/idempotency.service';
 import { formatMoneyString, toDecimal } from '../common/money/money.util';
 import { LedgerService } from '../ledger/ledger.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -44,11 +46,18 @@ const DEFAULT_WELFARE_RULES: WelfareRulesConfig = {
 
 @Injectable()
 export class WelfareService {
+  private fallbackIdempotency?: IdempotencyService;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly ledgerService: LedgerService,
     private readonly auditService: AuditService,
+    @Optional() private readonly idempotencyService?: IdempotencyService,
   ) {}
+
+  private get idempotency(): IdempotencyService {
+    return this.idempotencyService ?? (this.fallbackIdempotency ??= new IdempotencyService());
+  }
 
   async getWelfareSummary(
     accountId: string,
@@ -218,53 +227,65 @@ export class WelfareService {
 
     return this.prisma.$transaction(
       async (tx) => {
-        const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
+        if (dto.idempotencyKey) {
+          await this.ledgerService.acquireAccountLock(tx, accountId);
+        }
+        const { idempotencyKey: _ignoredKey, ...payloadForHash } = dto;
+        return this.idempotency.executeInTx(tx, {
           financialAccountId: accountId,
-          groupId: context.groupId,
-          currency: context.currency,
-          actorUserId,
-          category: TransactionCategory.CONTRIBUTION,
-          amount,
-          description: dto.notes?.trim() || 'Welfare fund member contribution',
-          transactionDate: txDate,
-          paymentMethod: dto.paymentMethod,
-          externalReference: dto.paymentReference,
+          scope: 'WELFARE_CONTRIBUTION',
           idempotencyKey: dto.idempotencyKey,
-          lines: [
-            {
-              ledgerCode: assetCode,
-              debitAmount: amount,
-              creditAmount: new Decimal(0),
-              memo: `Welfare contribution (${dto.paymentMethod})`,
-            },
-            {
-              ledgerCode: '4000',
-              debitAmount: new Decimal(0),
-              creditAmount: amount,
-              memo: 'Welfare fund contribution income',
-            },
-          ],
-          referenceTag: {
-            provider: 'WELFARE_CONTRIBUTION',
-            referenceCode: targetUserId,
-            rawPayload: { userId: targetUserId, notes: dto.notes?.trim() ?? null },
+          payload: payloadForHash,
+          operation: async () => {
+            const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
+              financialAccountId: accountId,
+              groupId: context.groupId,
+              currency: context.currency,
+              actorUserId,
+              category: TransactionCategory.CONTRIBUTION,
+              amount,
+              description: dto.notes?.trim() || 'Welfare fund member contribution',
+              transactionDate: txDate,
+              paymentMethod: dto.paymentMethod,
+              externalReference: dto.paymentReference,
+              idempotencyKey: dto.idempotencyKey,
+              lines: [
+                {
+                  ledgerCode: assetCode,
+                  debitAmount: amount,
+                  creditAmount: new Decimal(0),
+                  memo: `Welfare contribution (${dto.paymentMethod})`,
+                },
+                {
+                  ledgerCode: '4000',
+                  debitAmount: new Decimal(0),
+                  creditAmount: amount,
+                  memo: 'Welfare fund contribution income',
+                },
+              ],
+              referenceTag: {
+                provider: 'WELFARE_CONTRIBUTION',
+                referenceCode: targetUserId,
+                rawPayload: { userId: targetUserId, notes: dto.notes?.trim() ?? null },
+              },
+            });
+
+            await this.auditService.log(
+              {
+                actorUserId,
+                groupId: context.groupId,
+                financialAccountId: accountId,
+                action: 'WELFARE_CONTRIBUTION_RECORDED',
+                resourceType: 'FinancialTransaction',
+                resourceId: ledgerTx.id,
+                newValues: { userId: targetUserId, amount: formatMoneyString(amount) },
+              },
+              tx,
+            );
+
+            return ledgerTx;
           },
         });
-
-        await this.auditService.log(
-          {
-            actorUserId,
-            groupId: context.groupId,
-            financialAccountId: accountId,
-            action: 'WELFARE_CONTRIBUTION_RECORDED',
-            resourceType: 'FinancialTransaction',
-            resourceId: ledgerTx.id,
-            newValues: { userId: targetUserId, amount: formatMoneyString(amount) },
-          },
-          tx,
-        );
-
-        return ledgerTx;
       },
       { maxWait: 10000, timeout: 20000 },
     );
@@ -505,10 +526,17 @@ export class WelfareService {
       async (tx) => {
         await this.ledgerService.acquireAccountLock(tx, accountId);
 
-        const req = await tx.welfareRequest.findFirst({
-          where: { id: requestId, financialAccountId: accountId },
-          include: { beneficiary: { select: { fullName: true } }, expense: true },
-        });
+        const { idempotencyKey: _ignoredKey, ...payloadForHash } = dto;
+        return this.idempotency.executeInTx(tx, {
+          financialAccountId: accountId,
+          scope: `WELFARE_DISBURSE:${requestId}`,
+          idempotencyKey: dto.idempotencyKey,
+          payload: payloadForHash,
+          operation: async () => {
+            const req = await tx.welfareRequest.findFirst({
+              where: { id: requestId, financialAccountId: accountId },
+              include: { beneficiary: { select: { fullName: true } }, expense: true },
+            });
         if (!req) {
           throw new NotFoundException('Welfare request not found.');
         }
@@ -603,7 +631,9 @@ export class WelfareService {
           tx,
         );
 
-        return updated;
+            return updated;
+          },
+        });
       },
       { maxWait: 10000, timeout: 20000 },
     );

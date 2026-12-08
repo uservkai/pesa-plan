@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   AccountStatus,
@@ -17,6 +18,7 @@ import {
 } from '@prisma/client';
 import Decimal from 'decimal.js';
 import { AuditService } from '../audit/audit.service';
+import { IdempotencyService } from '../common/idempotency/idempotency.service';
 import { formatMoneyString, toDecimal } from '../common/money/money.util';
 import { LedgerService } from '../ledger/ledger.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -32,11 +34,18 @@ import {
 
 @Injectable()
 export class SharesService {
+  private fallbackIdempotency?: IdempotencyService;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly ledgerService: LedgerService,
     private readonly auditService: AuditService,
+    @Optional() private readonly idempotencyService?: IdempotencyService,
   ) {}
+
+  private get idempotency(): IdempotencyService {
+    return this.idempotencyService ?? (this.fallbackIdempotency ??= new IdempotencyService());
+  }
 
   async getShareSummary(
     accountId: string,
@@ -210,110 +219,121 @@ export class SharesService {
       async (tx) => {
         await this.ledgerService.acquireAccountLock(tx, accountId);
 
-        const existingHolding = await tx.memberShareholding.findUnique({
-          where: { financialAccountId_userId: { financialAccountId: accountId, userId: targetUserId } },
-        });
-        const currentShares = existingHolding
-          ? toDecimal(existingHolding.totalShares.toString())
-          : new Decimal(0);
-        const nextShares = currentShares.plus(shares);
-
-        if (currentShares.equals(0) && shares.lessThan(config.minShares)) {
-          throw new BadRequestException(
-            `Minimum initial share purchase is ${config.minShares} shares.`,
-          );
-        }
-        if (config.maxShares !== null && nextShares.greaterThan(config.maxShares)) {
-          throw new BadRequestException(
-            `Maximum allowed shareholding is ${config.maxShares} shares.`,
-          );
-        }
-
-        const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
+        const { idempotencyKey: _ignoredKey, ...payloadForHash } = dto;
+        return this.idempotency.executeInTx(tx, {
           financialAccountId: accountId,
-          groupId: context.groupId,
-          currency: context.currency,
-          actorUserId,
-          category: TransactionCategory.SHARE_PURCHASE,
-          amount: totalAmount,
-          description:
-            dto.reason?.trim() ||
-            `Purchase of ${shares.toString()} shares @ ${formatMoneyString(sharePrice)}`,
-          transactionDate: txDate,
-          paymentMethod: dto.paymentMethod,
-          externalReference: dto.paymentReference,
+          scope: 'SHARES_PURCHASE',
           idempotencyKey: dto.idempotencyKey,
-          lines: [
-            {
-              ledgerCode: assetCode,
-              debitAmount: totalAmount,
-              creditAmount: new Decimal(0),
-              memo: `Share purchase receipt (${dto.paymentMethod})`,
-            },
-            {
-              ledgerCode: '3000',
-              debitAmount: new Decimal(0),
-              creditAmount: totalAmount,
-              memo: 'Member share capital issued',
-            },
-          ],
+          payload: payloadForHash,
+          operation: async () => {
+            const existingHolding = await tx.memberShareholding.findUnique({
+              where: {
+                financialAccountId_userId: { financialAccountId: accountId, userId: targetUserId },
+              },
+            });
+            const currentShares = existingHolding
+              ? toDecimal(existingHolding.totalShares.toString())
+              : new Decimal(0);
+            const nextShares = currentShares.plus(shares);
+
+            if (currentShares.equals(0) && shares.lessThan(config.minShares)) {
+              throw new BadRequestException(
+                `Minimum initial share purchase is ${config.minShares} shares.`,
+              );
+            }
+            if (config.maxShares !== null && nextShares.greaterThan(config.maxShares)) {
+              throw new BadRequestException(
+                `Maximum allowed shareholding is ${config.maxShares} shares.`,
+              );
+            }
+
+            const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
+              financialAccountId: accountId,
+              groupId: context.groupId,
+              currency: context.currency,
+              actorUserId,
+              category: TransactionCategory.SHARE_PURCHASE,
+              amount: totalAmount,
+              description:
+                dto.reason?.trim() ||
+                `Purchase of ${shares.toString()} shares @ ${formatMoneyString(sharePrice)}`,
+              transactionDate: txDate,
+              paymentMethod: dto.paymentMethod,
+              externalReference: dto.paymentReference,
+              idempotencyKey: dto.idempotencyKey,
+              lines: [
+                {
+                  ledgerCode: assetCode,
+                  debitAmount: totalAmount,
+                  creditAmount: new Decimal(0),
+                  memo: `Share purchase receipt (${dto.paymentMethod})`,
+                },
+                {
+                  ledgerCode: '3000',
+                  debitAmount: new Decimal(0),
+                  creditAmount: totalAmount,
+                  memo: 'Member share capital issued',
+                },
+              ],
+            });
+
+            const nextValue = nextShares.times(sharePrice).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+            await tx.memberShareholding.upsert({
+              where: {
+                financialAccountId_userId: { financialAccountId: accountId, userId: targetUserId },
+              },
+              update: {
+                totalShares: new Prisma.Decimal(nextShares.toFixed(4)),
+                totalValue: new Prisma.Decimal(nextValue.toFixed(4)),
+              },
+              create: {
+                financialAccountId: accountId,
+                userId: targetUserId,
+                totalShares: new Prisma.Decimal(nextShares.toFixed(4)),
+                totalValue: new Prisma.Decimal(nextValue.toFixed(4)),
+              },
+            });
+
+            const shareTx = await tx.shareTransaction.create({
+              data: {
+                financialAccountId: accountId,
+                userId: targetUserId,
+                transactionId: ledgerTx.id,
+                type: currentShares.equals(0)
+                  ? ShareTransactionType.PURCHASE
+                  : ShareTransactionType.ADDITIONAL_PURCHASE,
+                shares: new Prisma.Decimal(shares.toFixed(4)),
+                sharePrice: new Prisma.Decimal(sharePrice.toFixed(4)),
+                totalAmount: new Prisma.Decimal(totalAmount.toFixed(4)),
+                reason: dto.reason?.trim() || null,
+                recordedById: actorUserId,
+              },
+              include: {
+                user: { select: { id: true, fullName: true, email: true } },
+                transaction: { select: { id: true, transactionNumber: true, status: true } },
+              },
+            });
+
+            await this.auditService.log(
+              {
+                actorUserId,
+                groupId: context.groupId,
+                financialAccountId: accountId,
+                action: 'SHARES_PURCHASED',
+                resourceType: 'ShareTransaction',
+                resourceId: shareTx.id,
+                newValues: {
+                  userId: targetUserId,
+                  shares: shares.toFixed(2),
+                  totalAmount: formatMoneyString(totalAmount),
+                },
+              },
+              tx,
+            );
+
+            return shareTx;
+          },
         });
-
-        const nextValue = nextShares.times(sharePrice).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-        await tx.memberShareholding.upsert({
-          where: {
-            financialAccountId_userId: { financialAccountId: accountId, userId: targetUserId },
-          },
-          update: {
-            totalShares: new Prisma.Decimal(nextShares.toFixed(4)),
-            totalValue: new Prisma.Decimal(nextValue.toFixed(4)),
-          },
-          create: {
-            financialAccountId: accountId,
-            userId: targetUserId,
-            totalShares: new Prisma.Decimal(nextShares.toFixed(4)),
-            totalValue: new Prisma.Decimal(nextValue.toFixed(4)),
-          },
-        });
-
-        const shareTx = await tx.shareTransaction.create({
-          data: {
-            financialAccountId: accountId,
-            userId: targetUserId,
-            transactionId: ledgerTx.id,
-            type: currentShares.equals(0)
-              ? ShareTransactionType.PURCHASE
-              : ShareTransactionType.ADDITIONAL_PURCHASE,
-            shares: new Prisma.Decimal(shares.toFixed(4)),
-            sharePrice: new Prisma.Decimal(sharePrice.toFixed(4)),
-            totalAmount: new Prisma.Decimal(totalAmount.toFixed(4)),
-            reason: dto.reason?.trim() || null,
-            recordedById: actorUserId,
-          },
-          include: {
-            user: { select: { id: true, fullName: true, email: true } },
-            transaction: { select: { id: true, transactionNumber: true, status: true } },
-          },
-        });
-
-        await this.auditService.log(
-          {
-            actorUserId,
-            groupId: context.groupId,
-            financialAccountId: accountId,
-            action: 'SHARES_PURCHASED',
-            resourceType: 'ShareTransaction',
-            resourceId: shareTx.id,
-            newValues: {
-              userId: targetUserId,
-              shares: shares.toFixed(2),
-              totalAmount: formatMoneyString(totalAmount),
-            },
-          },
-          tx,
-        );
-
-        return shareTx;
       },
       { maxWait: 10000, timeout: 20000 },
     );
@@ -347,92 +367,101 @@ export class SharesService {
       async (tx) => {
         await this.ledgerService.acquireAccountLock(tx, accountId);
 
-        const holding = await tx.memberShareholding.findUnique({
-          where: {
-            financialAccountId_userId: { financialAccountId: accountId, userId: targetUserId },
-          },
-        });
-        const currentShares = holding
-          ? toDecimal(holding.totalShares.toString())
-          : new Decimal(0);
-        if (currentShares.lessThan(shares)) {
-          throw new BadRequestException('Insufficient shares available for redemption.');
-        }
-
-        const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
+        const { idempotencyKey: _ignoredKey, ...payloadForHash } = dto;
+        return this.idempotency.executeInTx(tx, {
           financialAccountId: accountId,
-          groupId: context.groupId,
-          currency: context.currency,
-          actorUserId,
-          category: TransactionCategory.SHARE_REDEMPTION,
-          amount: totalAmount,
-          description: `Share redemption (${shares.toString()} shares): ${dto.reason.trim()}`,
-          transactionDate: new Date(),
-          paymentMethod: dto.paymentMethod,
-          externalReference: dto.paymentReference,
+          scope: 'SHARES_REDEEM',
           idempotencyKey: dto.idempotencyKey,
-          lines: [
-            {
-              ledgerCode: '3000',
-              debitAmount: totalAmount,
-              creditAmount: new Decimal(0),
-              memo: 'Member share capital redeemed',
-            },
-            {
-              ledgerCode: assetCode,
-              debitAmount: new Decimal(0),
-              creditAmount: totalAmount,
-              memo: `Share redemption payout (${dto.paymentMethod})`,
-            },
-          ],
-        });
+          payload: payloadForHash,
+          operation: async () => {
+            const holding = await tx.memberShareholding.findUnique({
+              where: {
+                financialAccountId_userId: { financialAccountId: accountId, userId: targetUserId },
+              },
+            });
+            const currentShares = holding
+              ? toDecimal(holding.totalShares.toString())
+              : new Decimal(0);
+            if (currentShares.lessThan(shares)) {
+              throw new BadRequestException('Insufficient shares available for redemption.');
+            }
 
-        const nextShares = currentShares.minus(shares);
-        const nextValue = nextShares.times(sharePrice).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-        await tx.memberShareholding.update({
-          where: { id: holding!.id },
-          data: {
-            totalShares: new Prisma.Decimal(nextShares.toFixed(4)),
-            totalValue: new Prisma.Decimal(nextValue.toFixed(4)),
+            const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
+              financialAccountId: accountId,
+              groupId: context.groupId,
+              currency: context.currency,
+              actorUserId,
+              category: TransactionCategory.SHARE_REDEMPTION,
+              amount: totalAmount,
+              description: `Share redemption (${shares.toString()} shares): ${dto.reason.trim()}`,
+              transactionDate: new Date(),
+              paymentMethod: dto.paymentMethod,
+              externalReference: dto.paymentReference,
+              idempotencyKey: dto.idempotencyKey,
+              lines: [
+                {
+                  ledgerCode: '3000',
+                  debitAmount: totalAmount,
+                  creditAmount: new Decimal(0),
+                  memo: 'Member share capital redeemed',
+                },
+                {
+                  ledgerCode: assetCode,
+                  debitAmount: new Decimal(0),
+                  creditAmount: totalAmount,
+                  memo: `Share redemption payout (${dto.paymentMethod})`,
+                },
+              ],
+            });
+
+            const nextShares = currentShares.minus(shares);
+            const nextValue = nextShares.times(sharePrice).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+            await tx.memberShareholding.update({
+              where: { id: holding!.id },
+              data: {
+                totalShares: new Prisma.Decimal(nextShares.toFixed(4)),
+                totalValue: new Prisma.Decimal(nextValue.toFixed(4)),
+              },
+            });
+
+            const shareTx = await tx.shareTransaction.create({
+              data: {
+                financialAccountId: accountId,
+                userId: targetUserId,
+                transactionId: ledgerTx.id,
+                type: ShareTransactionType.REDEMPTION,
+                shares: new Prisma.Decimal(shares.toFixed(4)),
+                sharePrice: new Prisma.Decimal(sharePrice.toFixed(4)),
+                totalAmount: new Prisma.Decimal(totalAmount.toFixed(4)),
+                reason: dto.reason.trim(),
+                recordedById: actorUserId,
+              },
+              include: {
+                user: { select: { id: true, fullName: true, email: true } },
+                transaction: { select: { id: true, transactionNumber: true, status: true } },
+              },
+            });
+
+            await this.auditService.log(
+              {
+                actorUserId,
+                groupId: context.groupId,
+                financialAccountId: accountId,
+                action: 'SHARES_REDEEMED',
+                resourceType: 'ShareTransaction',
+                resourceId: shareTx.id,
+                newValues: {
+                  userId: targetUserId,
+                  shares: shares.toFixed(2),
+                  totalAmount: formatMoneyString(totalAmount),
+                },
+              },
+              tx,
+            );
+
+            return shareTx;
           },
         });
-
-        const shareTx = await tx.shareTransaction.create({
-          data: {
-            financialAccountId: accountId,
-            userId: targetUserId,
-            transactionId: ledgerTx.id,
-            type: ShareTransactionType.REDEMPTION,
-            shares: new Prisma.Decimal(shares.toFixed(4)),
-            sharePrice: new Prisma.Decimal(sharePrice.toFixed(4)),
-            totalAmount: new Prisma.Decimal(totalAmount.toFixed(4)),
-            reason: dto.reason.trim(),
-            recordedById: actorUserId,
-          },
-          include: {
-            user: { select: { id: true, fullName: true, email: true } },
-            transaction: { select: { id: true, transactionNumber: true, status: true } },
-          },
-        });
-
-        await this.auditService.log(
-          {
-            actorUserId,
-            groupId: context.groupId,
-            financialAccountId: accountId,
-            action: 'SHARES_REDEEMED',
-            resourceType: 'ShareTransaction',
-            resourceId: shareTx.id,
-            newValues: {
-              userId: targetUserId,
-              shares: shares.toFixed(2),
-              totalAmount: formatMoneyString(totalAmount),
-            },
-          },
-          tx,
-        );
-
-        return shareTx;
       },
       { maxWait: 10000, timeout: 20000 },
     );
