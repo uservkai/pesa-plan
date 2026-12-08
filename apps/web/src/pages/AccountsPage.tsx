@@ -6,6 +6,7 @@ import type {
   AccountType,
   ContributionVisibility,
   FinancialAccountSummary,
+  ReconciliationPolicy,
 } from '../types/api';
 
 const ACCOUNT_TYPES: Array<{ value: AccountType; label: string }> = [
@@ -30,6 +31,9 @@ export function AccountsPage() {
   const [purpose, setPurpose] = useState('');
   const [description, setDescription] = useState('');
   const [visibility, setVisibility] = useState<ContributionVisibility>('TRANSPARENT');
+  const [reconciliationPolicy, setReconciliationPolicy] = useState<ReconciliationPolicy>(
+    'EXTERNAL_RECONCILIATION_OPTIONAL',
+  );
   const [creating, setCreating] = useState(false);
 
   const canCreate = activeGroup?.permissions.includes('MANAGE_ACCOUNT_SETTINGS') ?? false;
@@ -75,6 +79,7 @@ export function AccountsPage() {
         description: description.trim() || undefined,
         currency: activeGroup.currency,
         contributionVisibility: visibility,
+        reconciliationPolicy,
       });
       setName('');
       setPurpose('');
@@ -167,6 +172,22 @@ export function AccountsPage() {
                 >
                   <option value="TRANSPARENT">Transparent (member details visible)</option>
                   <option value="PRIVATE">Private (aggregates + own only)</option>
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="acct-recon-policy">External reconciliation policy</label>
+                <select
+                  id="acct-recon-policy"
+                  value={reconciliationPolicy}
+                  onChange={(e) => setReconciliationPolicy(e.target.value as ReconciliationPolicy)}
+                >
+                  <option value="INTERNAL_ONLY">Internal ledger only (cash / no statements)</option>
+                  <option value="EXTERNAL_RECONCILIATION_OPTIONAL">
+                    External reconciliation optional
+                  </option>
+                  <option value="EXTERNAL_RECONCILIATION_REQUIRED">
+                    External reconciliation required
+                  </option>
                 </select>
               </div>
             </div>

@@ -31,6 +31,7 @@ import type {
   FinancialIntegrityReport,
   FinancialTransactionItem,
   GroupMember,
+  ReconciliationPolicy,
   ReconciliationSessionItem,
   RoleSummary,
 } from '../types/api';
@@ -80,13 +81,22 @@ export function AccountDetailPage() {
   const [editDescription, setEditDescription] = useState('');
   const [editVisibility, setEditVisibility] = useState<ContributionVisibility>('TRANSPARENT');
   const [editStatus, setEditStatus] = useState<'DRAFT' | 'ACTIVE' | 'SUSPENDED'>('ACTIVE');
+  const [editReconciliationPolicy, setEditReconciliationPolicy] = useState<ReconciliationPolicy>(
+    'EXTERNAL_RECONCILIATION_OPTIONAL',
+  );
   const [savingAccount, setSavingAccount] = useState(false);
+
+  // Reopen account state
+  const [showReopenForm, setShowReopenForm] = useState(false);
+  const [reopenReason, setReopenReason] = useState('');
+  const [reopening, setReopening] = useState(false);
 
   const canRecord = account?.permissions.includes('RECORD_TRANSACTION') ?? false;
   const canManageTx = account?.permissions.includes('MANAGE_TRANSACTIONS') ?? false;
   const canManageSettings = account?.permissions.includes('MANAGE_ACCOUNT_SETTINGS') ?? false;
   const canManageMembers = account?.permissions.includes('MANAGE_MEMBERS') ?? false;
   const canClose = account?.permissions.includes('CLOSE_ACCOUNT') ?? false;
+  const canReopen = account?.permissions.includes('REOPEN_FINANCIAL_ACCOUNT') ?? false;
   const canViewAudit = account?.permissions.includes('VIEW_AUDIT_LOG') ?? false;
 
   const visibleTabs = useMemo<AccountTabDef[]>(() => {
@@ -154,6 +164,9 @@ export function AccountDetailPage() {
       setEditPurpose(acctData.purpose ?? '');
       setEditDescription(acctData.description ?? '');
       setEditVisibility(acctData.contributionVisibility);
+      setEditReconciliationPolicy(
+        acctData.configuration?.reconciliationPolicy ?? 'EXTERNAL_RECONCILIATION_OPTIONAL',
+      );
       if (acctData.status !== 'CLOSED') {
         setEditStatus(acctData.status);
       }
@@ -240,6 +253,7 @@ export function AccountDetailPage() {
         description: editDescription.trim() || null,
         contributionVisibility: editVisibility,
         status: editStatus,
+        reconciliationPolicy: editReconciliationPolicy,
       });
       setShowEditAccount(false);
       await loadAll();
@@ -277,6 +291,30 @@ export function AccountDetailPage() {
       navigate('/accounts', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete account.');
+    }
+  }
+
+  async function handleReopenAccount(event: FormEvent) {
+    event.preventDefault();
+    if (!accountId) return;
+    setError(null);
+    setFeedback(null);
+    const trimmed = reopenReason.trim();
+    if (trimmed.length < 5) {
+      setError('Please provide a reopening reason of at least 5 characters.');
+      return;
+    }
+    setReopening(true);
+    try {
+      await accountsApi.reopen(accountId, trimmed);
+      setShowReopenForm(false);
+      setReopenReason('');
+      await loadAll();
+      setFeedback('Financial account reopened and restored to ACTIVE status. Closure history preserved.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to reopen financial account.');
+    } finally {
+      setReopening(false);
     }
   }
 
@@ -328,10 +366,29 @@ export function AccountDetailPage() {
 
       {account.status !== 'ACTIVE' && (
         <div className="status-banner status-warn">
-          Account Status: <strong>{account.status}</strong>. New transaction recording is disabled
-          while the account is not active.
+          Account Status: <strong>{account.status}</strong>.{' '}
+          {account.status === 'CLOSED'
+            ? 'This account is read-only. Historical ledger, closure, and audit records remain preserved.'
+            : 'New transaction recording is disabled while the account is not active.'}
+          {account.closedAt && (
+            <span>
+              {' '}
+              Closed on {new Date(account.closedAt).toLocaleString()}
+              {account.closedBy ? ` by ${account.closedBy.fullName}` : ''}.
+            </span>
+          )}
         </div>
       )}
+
+      {account.reopenCount && account.reopenCount > 0 ? (
+        <div className="status-banner">
+          Reopened {account.reopenCount} time{account.reopenCount === 1 ? '' : 's'}
+          {account.reopenedAt ? ` (latest: ${new Date(account.reopenedAt).toLocaleString()}` : ''}
+          {account.reopenedBy ? ` by ${account.reopenedBy.fullName}` : ''}
+          {account.reopenedAt ? ')' : ''}
+          {account.lastReopenReason ? ` — Reason: ${account.lastReopenReason}` : ''}
+        </div>
+      ) : null}
 
       <section className="card">
         <div className="card-header" style={{ marginBottom: showEditAccount ? '1rem' : 0 }}>
@@ -368,6 +425,15 @@ export function AccountDetailPage() {
                 onClick={() => void handleDeactivateAccount('CLOSED')}
               >
                 Close Account
+              </button>
+            )}
+            {canReopen && account.status === 'CLOSED' && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setShowReopenForm((prev) => !prev)}
+              >
+                {showReopenForm ? 'Cancel Reopen' : 'Reopen Account'}
               </button>
             )}
             {canClose && account.postedTransactionCount === 0 && (
@@ -420,6 +486,24 @@ export function AccountDetailPage() {
                   <option value="PRIVATE">Private</option>
                 </select>
               </div>
+              <div className="field">
+                <label htmlFor="edit-acct-recon-policy">Reconciliation policy</label>
+                <select
+                  id="edit-acct-recon-policy"
+                  value={editReconciliationPolicy}
+                  onChange={(e) =>
+                    setEditReconciliationPolicy(e.target.value as ReconciliationPolicy)
+                  }
+                >
+                  <option value="INTERNAL_ONLY">Internal ledger only</option>
+                  <option value="EXTERNAL_RECONCILIATION_OPTIONAL">
+                    External reconciliation optional
+                  </option>
+                  <option value="EXTERNAL_RECONCILIATION_REQUIRED">
+                    External reconciliation required
+                  </option>
+                </select>
+              </div>
             </div>
             <div className="field">
               <label htmlFor="edit-acct-purpose">Purpose</label>
@@ -442,6 +526,32 @@ export function AccountDetailPage() {
             <div>
               <button type="submit" className="btn btn-sm" disabled={savingAccount}>
                 {savingAccount ? 'Saving…' : 'Save Account Settings'}
+              </button>
+            </div>
+          </form>
+        )}
+        {showReopenForm && canReopen && account.status === 'CLOSED' && (
+          <form className="form-stack subcard" onSubmit={handleReopenAccount}>
+            <h3 className="card-title">Reopen Closed Financial Account</h3>
+            <p className="card-subtitle">
+              Reopening restores this account to ACTIVE status while preserving original closure
+              timestamps and all historical ledger transactions.
+            </p>
+            <div className="field">
+              <label htmlFor="reopen-reason">Reason for reopening (required)</label>
+              <textarea
+                id="reopen-reason"
+                rows={2}
+                value={reopenReason}
+                onChange={(e) => setReopenReason(e.target.value)}
+                placeholder="e.g., Final pledge settlement received after closure"
+                required
+                minLength={5}
+              />
+            </div>
+            <div>
+              <button type="submit" className="btn btn-sm" disabled={reopening}>
+                {reopening ? 'Reopening…' : 'Confirm Reopen Account'}
               </button>
             </div>
           </form>
@@ -489,6 +599,7 @@ export function AccountDetailPage() {
           <FundraisingPanel
             accountId={account.id}
             currency={account.currency}
+            accountStatus={account.status}
             permissions={account.permissions}
             onLedgerUpdated={loadAll}
           />
@@ -498,6 +609,7 @@ export function AccountDetailPage() {
           <ExpensesPanel
             accountId={account.id}
             currency={account.currency}
+            accountStatus={account.status}
             permissions={account.permissions}
             onLedgerUpdated={loadAll}
           />
@@ -507,6 +619,7 @@ export function AccountDetailPage() {
           <SharesPanel
             accountId={account.id}
             currency={account.currency}
+            accountStatus={account.status}
             permissions={account.permissions}
             onLedgerUpdated={loadAll}
           />
@@ -516,6 +629,7 @@ export function AccountDetailPage() {
           <SavingsLendingPanel
             accountId={account.id}
             currency={account.currency}
+            accountStatus={account.status}
             permissions={account.permissions}
             onLedgerUpdated={loadAll}
           />
@@ -525,6 +639,7 @@ export function AccountDetailPage() {
           <WelfarePanel
             accountId={account.id}
             currency={account.currency}
+            accountStatus={account.status}
             permissions={account.permissions}
             onLedgerUpdated={loadAll}
           />
@@ -547,6 +662,10 @@ export function AccountDetailPage() {
           <ReconciliationPanel
             accountId={account.id}
             currency={account.currency}
+            accountStatus={account.status}
+            reconciliationPolicy={
+              account.configuration?.reconciliationPolicy ?? 'EXTERNAL_RECONCILIATION_OPTIONAL'
+            }
             permissions={account.permissions}
             onLedgerUpdated={loadAll}
           />

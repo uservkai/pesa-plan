@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { expensesApi } from '../../services/apiClient';
-import type { ExpenseApprovalRule, ExpenseItem } from '../../types/api';
+import type { AccountStatus, ExpenseApprovalRule, ExpenseItem } from '../../types/api';
+import { createIdempotencyKey } from '../../utils/idempotency';
 
 interface ExpensesPanelProps {
   accountId: string;
   currency: string;
+  accountStatus?: AccountStatus;
   permissions: string[];
   onLedgerUpdated: () => Promise<void>;
 }
@@ -12,6 +14,7 @@ interface ExpensesPanelProps {
 export function ExpensesPanel({
   accountId,
   currency,
+  accountStatus = 'ACTIVE',
   permissions,
   onLedgerUpdated,
 }: ExpensesPanelProps) {
@@ -28,7 +31,12 @@ export function ExpensesPanel({
   const [description, setDescription] = useState('');
   const [reqApprovals, setReqApprovals] = useState('1');
   const [allowSelfApproval, setAllowSelfApproval] = useState(false);
+  const [expenseIdempotencyKey, setExpenseIdempotencyKey] = useState(() => createIdempotencyKey());
+  const [savingRule, setSavingRule] = useState(false);
+  const [submittingExpense, setSubmittingExpense] = useState(false);
+  const [busyExpenseId, setBusyExpenseId] = useState<string | null>(null);
 
+  const isAccountActive = accountStatus === 'ACTIVE';
   const canRecordExpense = permissions.includes('RECORD_EXPENSE');
   const canApprove = permissions.includes('APPROVE_EXPENSE');
   const canPay = permissions.includes('MANAGE_TRANSACTIONS');
@@ -59,8 +67,10 @@ export function ExpensesPanel({
 
   async function handleSaveRule(event: FormEvent) {
     event.preventDefault();
+    if (savingRule || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setSavingRule(true);
     try {
       await expensesApi.upsertApprovalRule(accountId, {
         requiredApprovals: Math.max(1, Number(reqApprovals) || 1),
@@ -70,13 +80,17 @@ export function ExpensesPanel({
       setFeedback('Expense approval rules updated.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update approval rules.');
+    } finally {
+      setSavingRule(false);
     }
   }
 
   async function handleSubmitExpense(event: FormEvent) {
     event.preventDefault();
+    if (submittingExpense || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setSubmittingExpense(true);
     try {
       await expensesApi.create(accountId, {
         title: title.trim(),
@@ -84,44 +98,57 @@ export function ExpensesPanel({
         payee: payee.trim(),
         amount: amount.trim(),
         description: description.trim(),
+        idempotencyKey: expenseIdempotencyKey,
       });
       setTitle('');
       setPayee('');
       setAmount('');
       setDescription('');
+      setExpenseIdempotencyKey(createIdempotencyKey());
       await loadExpenses();
       setFeedback('Expense request submitted for approval.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to submit expense.');
+    } finally {
+      setSubmittingExpense(false);
     }
   }
 
   async function handleDecide(expenseId: string, decision: 'APPROVED' | 'REJECTED') {
+    if (busyExpenseId || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setBusyExpenseId(expenseId);
     try {
       await expensesApi.decide(accountId, expenseId, { decision });
       await loadExpenses();
       setFeedback(`Expense decision recorded: ${decision}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to record decision.');
+    } finally {
+      setBusyExpenseId(null);
     }
   }
 
   async function handlePay(expenseId: string) {
+    if (busyExpenseId || !isAccountActive) return;
     const ref = window.prompt('Enter payment/disbursement reference (e.g. MPESA-PAY-001):');
     if (!ref || !ref.trim()) return;
     setError(null);
     setFeedback(null);
+    setBusyExpenseId(expenseId);
     try {
       await expensesApi.pay(accountId, expenseId, {
         paymentMethod: 'MPESA',
         paymentReference: ref.trim(),
+        idempotencyKey: createIdempotencyKey(),
       });
       await Promise.all([loadExpenses(), onLedgerUpdated()]);
       setFeedback('Expense paid and posted to double-entry ledger.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to pay expense.');
+    } finally {
+      setBusyExpenseId(null);
     }
   }
 
@@ -149,7 +176,7 @@ export function ExpensesPanel({
         </div>
       )}
 
-      {canManageSettings && (
+      {canManageSettings && isAccountActive && (
         <form className="form-stack subcard" onSubmit={handleSaveRule} style={{ marginBottom: '0.75rem' }}>
           <h3 className="card-title">Expense Approval Rules</h3>
           <div className="form-grid">
@@ -177,14 +204,14 @@ export function ExpensesPanel({
             </div>
           </div>
           <div>
-            <button type="submit" className="btn btn-sm">
-              Save Approval Rules
+            <button type="submit" className="btn btn-sm" disabled={savingRule}>
+              {savingRule ? 'Saving…' : 'Save Approval Rules'}
             </button>
           </div>
         </form>
       )}
 
-      {canRecordExpense && (
+      {canRecordExpense && isAccountActive && (
         <form className="form-stack subcard" onSubmit={handleSubmitExpense}>
           <h3 className="card-title">Submit Expense Request</h3>
           <div className="form-grid">
@@ -244,8 +271,8 @@ export function ExpensesPanel({
             />
           </div>
           <div>
-            <button type="submit" className="btn btn-sm">
-              Submit Expense Request
+            <button type="submit" className="btn btn-sm" disabled={submittingExpense}>
+              {submittingExpense ? 'Submitting…' : 'Submit Expense Request'}
             </button>
           </div>
         </form>
@@ -285,11 +312,12 @@ export function ExpensesPanel({
                   <td>{exp.paymentReference ?? '—'}</td>
                   <td>
                     <div className="action-row">
-                      {canApprove && exp.status === 'PENDING_APPROVAL' && (
+                      {canApprove && exp.status === 'PENDING_APPROVAL' && isAccountActive && (
                         <>
                           <button
                             type="button"
                             className="btn btn-sm"
+                            disabled={busyExpenseId === exp.id}
                             onClick={() => void handleDecide(exp.id, 'APPROVED')}
                           >
                             Approve
@@ -297,19 +325,21 @@ export function ExpensesPanel({
                           <button
                             type="button"
                             className="btn btn-danger btn-sm"
+                            disabled={busyExpenseId === exp.id}
                             onClick={() => void handleDecide(exp.id, 'REJECTED')}
                           >
                             Reject
                           </button>
                         </>
                       )}
-                      {canPay && exp.status === 'APPROVED' && (
+                      {canPay && exp.status === 'APPROVED' && isAccountActive && (
                         <button
                           type="button"
                           className="btn btn-sm"
+                          disabled={busyExpenseId === exp.id}
                           onClick={() => void handlePay(exp.id)}
                         >
-                          Pay &amp; Post
+                          {busyExpenseId === exp.id ? 'Paying…' : 'Pay & Post'}
                         </button>
                       )}
                     </div>

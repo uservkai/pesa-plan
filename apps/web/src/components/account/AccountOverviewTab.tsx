@@ -58,6 +58,17 @@ export function AccountOverviewTab({
     reconciliationSessions.find((s) => s.status === 'RECONCILED' && s.closingExternalBalance) ??
     reconciliationSessions.find((s) => s.closingExternalBalance !== null) ??
     null;
+  const policy =
+    integrityReport?.reconciliationPolicy ??
+    account.configuration?.reconciliationPolicy ??
+    account.reconciliationPolicy ??
+    'EXTERNAL_RECONCILIATION_OPTIONAL';
+  const policyLabel =
+    policy === 'INTERNAL_ONLY'
+      ? 'Internal Ledger Only'
+      : policy === 'EXTERNAL_RECONCILIATION_REQUIRED'
+        ? 'External Reconciliation Required'
+        : 'External Reconciliation Optional';
 
   return (
     <div className="stack">
@@ -113,8 +124,9 @@ export function AccountOverviewTab({
           <div>
             <h3 className="card-title">Reconciliation Status</h3>
             <p className="card-subtitle">
-              Recorded ledger balances reflect posted internal journal entries; externally reconciled
-              balances reflect verified external statements.
+              Policy: <strong>{policyLabel}</strong>. Recorded ledger balances reflect posted
+              internal journal entries; externally reconciled balances reflect verified external
+              statements (not independently verified external bank/M-Pesa custody).
             </p>
           </div>
           <button
@@ -136,9 +148,11 @@ export function AccountOverviewTab({
           <div className="metric">
             <dt>Externally Reconciled Balance</dt>
             <dd>
-              {latestReconciledSession?.closingExternalBalance
-                ? `${account.currency} ${latestReconciledSession.closingExternalBalance}`
-                : 'Not yet reconciled'}
+              {policy === 'INTERNAL_ONLY'
+                ? 'Internal ledger only (not required)'
+                : latestReconciledSession?.closingExternalBalance
+                  ? `${account.currency} ${latestReconciledSession.closingExternalBalance}`
+                  : 'Not yet reconciled'}
             </dd>
           </div>
           <div className="metric">
@@ -262,7 +276,9 @@ export function AccountOverviewTab({
             <div className="metric">
               <dt>Target Amount</dt>
               <dd>
-                {account.currency} {productOverview.fundraising.targetAmount}
+                {Number(productOverview.fundraising.targetAmount) > 0
+                  ? `${account.currency} ${productOverview.fundraising.targetAmount}`
+                  : 'Target not set'}
               </dd>
             </div>
             <div className="metric">
@@ -279,7 +295,11 @@ export function AccountOverviewTab({
             </div>
             <div className="metric">
               <dt>Completion</dt>
-              <dd>{productOverview.fundraising.completionPercentage}%</dd>
+              <dd>
+                {productOverview.fundraising.completionPercentage !== null
+                  ? `${productOverview.fundraising.completionPercentage}%`
+                  : 'Target not set'}
+              </dd>
             </div>
           </dl>
         </section>

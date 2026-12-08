@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { welfareApi } from '../../services/apiClient';
-import type { WelfareSummary } from '../../types/api';
+import type { AccountStatus, WelfareSummary } from '../../types/api';
+import { createIdempotencyKey } from '../../utils/idempotency';
 
 interface WelfarePanelProps {
   accountId: string;
   currency: string;
+  accountStatus?: AccountStatus;
   permissions: string[];
   onLedgerUpdated: () => Promise<void>;
 }
@@ -12,6 +14,7 @@ interface WelfarePanelProps {
 export function WelfarePanel({
   accountId,
   currency,
+  accountStatus = 'ACTIVE',
   permissions,
   onLedgerUpdated,
 }: WelfarePanelProps) {
@@ -32,7 +35,13 @@ export function WelfarePanel({
   const [reqTitle, setReqTitle] = useState('');
   const [reqAmount, setReqAmount] = useState('');
   const [reqDesc, setReqDesc] = useState('');
+  const [contribIdempotencyKey, setContribIdempotencyKey] = useState(() => createIdempotencyKey());
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [submittingContrib, setSubmittingContrib] = useState(false);
+  const [submittingRequest, setSubmittingRequest] = useState(false);
+  const [busyRequestId, setBusyRequestId] = useState<string | null>(null);
 
+  const isAccountActive = accountStatus === 'ACTIVE';
   const canConfigure = permissions.includes('MANAGE_ACCOUNT_SETTINGS');
   const canRecord = permissions.includes('RECORD_TRANSACTION');
   const canApprove = permissions.includes('APPROVE_EXPENSE');
@@ -61,8 +70,10 @@ export function WelfarePanel({
 
   async function handleSaveConfig(event: FormEvent) {
     event.preventDefault();
+    if (savingConfig || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setSavingConfig(true);
     try {
       await welfareApi.upsertConfig(accountId, {
         minContributionTotal: minContrib.trim(),
@@ -74,32 +85,42 @@ export function WelfarePanel({
       setFeedback('Welfare eligibility rules updated.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update welfare rules.');
+    } finally {
+      setSavingConfig(false);
     }
   }
 
   async function handleRecordContribution(event: FormEvent) {
     event.preventDefault();
+    if (submittingContrib || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setSubmittingContrib(true);
     try {
       await welfareApi.recordContribution(accountId, {
         amount: contribAmt.trim(),
         paymentMethod: contribMethod,
         paymentReference: contribRef.trim() || undefined,
+        idempotencyKey: contribIdempotencyKey,
       });
       setContribAmt('');
       setContribRef('');
+      setContribIdempotencyKey(createIdempotencyKey());
       await Promise.all([loadData(), onLedgerUpdated()]);
       setFeedback('Welfare contribution recorded and posted to ledger.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to record contribution.');
+    } finally {
+      setSubmittingContrib(false);
     }
   }
 
   async function handleCreateRequest(event: FormEvent) {
     event.preventDefault();
+    if (submittingRequest || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setSubmittingRequest(true);
     try {
       await welfareApi.createRequest(accountId, {
         title: reqTitle.trim(),
@@ -113,35 +134,46 @@ export function WelfarePanel({
       setFeedback('Welfare assistance request submitted.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to submit welfare request.');
+    } finally {
+      setSubmittingRequest(false);
     }
   }
 
   async function handleReview(requestId: string, decision: 'APPROVED' | 'REJECTED') {
+    if (busyRequestId || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setBusyRequestId(requestId);
     try {
       await welfareApi.reviewRequest(accountId, requestId, { decision });
       await loadData();
       setFeedback(`Welfare request ${decision.toLowerCase()}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to review welfare request.');
+    } finally {
+      setBusyRequestId(null);
     }
   }
 
   async function handleDisburse(requestId: string) {
+    if (busyRequestId || !isAccountActive) return;
     const ref = window.prompt('Enter welfare disbursement reference (e.g. MPESA-WEL-001):');
     if (!ref || !ref.trim()) return;
     setError(null);
     setFeedback(null);
+    setBusyRequestId(requestId);
     try {
       await welfareApi.disburseRequest(accountId, requestId, {
         paymentMethod: 'MPESA',
         paymentReference: ref.trim(),
+        idempotencyKey: createIdempotencyKey(),
       });
       await Promise.all([loadData(), onLedgerUpdated()]);
       setFeedback('Welfare assistance disbursed and posted to ledger.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to disburse welfare request.');
+    } finally {
+      setBusyRequestId(null);
     }
   }
 
@@ -188,7 +220,7 @@ export function WelfarePanel({
         </dl>
       )}
 
-      {canConfigure && (
+      {canConfigure && isAccountActive && (
         <form className="form-stack subcard" onSubmit={handleSaveConfig}>
           <h3 className="card-title">Eligibility Rules</h3>
           <div className="form-grid">
@@ -233,15 +265,16 @@ export function WelfarePanel({
             </div>
           </div>
           <div>
-            <button type="submit" className="btn btn-sm">
-              Save Eligibility Rules
+            <button type="submit" className="btn btn-sm" disabled={savingConfig}>
+              {savingConfig ? 'Saving…' : 'Save Eligibility Rules'}
             </button>
           </div>
         </form>
       )}
 
-      <div className="form-grid" style={{ marginTop: '1rem' }}>
-        {canRecord && (
+      {isAccountActive && (
+        <div className="form-grid" style={{ marginTop: '1rem' }}>
+          {canRecord && (
           <form className="form-stack subcard" onSubmit={handleRecordContribution}>
             <h3 className="card-title">Record Welfare Contribution</h3>
             <div className="field">
@@ -250,7 +283,10 @@ export function WelfarePanel({
                 id="wc-amt"
                 type="text"
                 value={contribAmt}
-                onChange={(e) => setContribAmt(e.target.value)}
+                onChange={(e) => {
+                  setContribAmt(e.target.value);
+                  setContribIdempotencyKey(createIdempotencyKey());
+                }}
                 placeholder="1000.00"
                 required
               />
@@ -260,7 +296,10 @@ export function WelfarePanel({
               <select
                 id="wc-method"
                 value={contribMethod}
-                onChange={(e) => setContribMethod(e.target.value)}
+                onChange={(e) => {
+                  setContribMethod(e.target.value);
+                  setContribIdempotencyKey(createIdempotencyKey());
+                }}
               >
                 <option value="MPESA">M-Pesa</option>
                 <option value="BANK_TRANSFER">Bank Transfer</option>
@@ -273,11 +312,14 @@ export function WelfarePanel({
                 id="wc-ref"
                 type="text"
                 value={contribRef}
-                onChange={(e) => setContribRef(e.target.value)}
+                onChange={(e) => {
+                  setContribRef(e.target.value);
+                  setContribIdempotencyKey(createIdempotencyKey());
+                }}
               />
             </div>
-            <button type="submit" className="btn btn-sm">
-              Post Contribution
+            <button type="submit" className="btn btn-sm" disabled={submittingContrib}>
+              {submittingContrib ? 'Posting…' : 'Post Contribution'}
             </button>
           </form>
         )}
@@ -317,11 +359,12 @@ export function WelfarePanel({
               required
             />
           </div>
-          <button type="submit" className="btn btn-sm">
-            Submit Request
+          <button type="submit" className="btn btn-sm" disabled={submittingRequest}>
+            {submittingRequest ? 'Submitting…' : 'Submit Request'}
           </button>
         </form>
-      </div>
+        </div>
+      )}
 
       {summary && summary.requests.length > 0 && (
         <>
@@ -354,11 +397,12 @@ export function WelfarePanel({
                     </td>
                     <td>
                       <div className="action-row">
-                        {canApprove && r.status === 'PENDING_APPROVAL' && (
+                        {canApprove && r.status === 'PENDING_APPROVAL' && isAccountActive && (
                           <>
                             <button
                               type="button"
                               className="btn btn-sm"
+                              disabled={busyRequestId === r.id}
                               onClick={() => void handleReview(r.id, 'APPROVED')}
                             >
                               Approve
@@ -366,19 +410,21 @@ export function WelfarePanel({
                             <button
                               type="button"
                               className="btn btn-danger btn-sm"
+                              disabled={busyRequestId === r.id}
                               onClick={() => void handleReview(r.id, 'REJECTED')}
                             >
                               Reject
                             </button>
                           </>
                         )}
-                        {canDisburse && r.status === 'APPROVED' && (
+                        {canDisburse && r.status === 'APPROVED' && isAccountActive && (
                           <button
                             type="button"
                             className="btn btn-sm"
+                            disabled={busyRequestId === r.id}
                             onClick={() => void handleDisburse(r.id)}
                           >
-                            Disburse
+                            {busyRequestId === r.id ? 'Disbursing…' : 'Disburse'}
                           </button>
                         )}
                       </div>

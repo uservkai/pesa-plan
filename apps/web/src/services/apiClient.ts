@@ -24,7 +24,10 @@ import type {
   LoanConfigurationItem,
   LoanItem,
   MembershipRequestItem,
+  NotificationItem,
+  NotificationListResponse,
   PledgeItem,
+  ReconciliationPolicy,
   ReconciliationSessionDetail,
   ReconciliationSessionItem,
   RoleSummary,
@@ -360,6 +363,7 @@ export const accountsApi = {
       purpose?: string;
       currency?: string;
       contributionVisibility?: ContributionVisibility;
+      reconciliationPolicy?: ReconciliationPolicy;
     },
   ): Promise<FinancialAccountSummary> {
     return apiRequest<FinancialAccountSummary>(`/groups/${groupId}/accounts`, {
@@ -378,6 +382,7 @@ export const accountsApi = {
       purpose?: string | null;
       contributionVisibility?: ContributionVisibility;
       status?: 'DRAFT' | 'ACTIVE' | 'SUSPENDED';
+      reconciliationPolicy?: ReconciliationPolicy;
     },
   ): Promise<FinancialAccountDetail> {
     return apiRequest<FinancialAccountDetail>(`/accounts/${accountId}`, {
@@ -389,6 +394,12 @@ export const accountsApi = {
     return apiRequest(`/accounts/${accountId}/deactivate`, {
       method: 'POST',
       body: JSON.stringify({ status }),
+    });
+  },
+  reopen(accountId: string, reason: string): Promise<FinancialAccountDetail> {
+    return apiRequest<FinancialAccountDetail>(`/accounts/${accountId}/reopen`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
     });
   },
   delete(accountId: string): Promise<{ deleted: boolean; id: string }> {
@@ -559,6 +570,7 @@ export const fundraisingApi = {
       paymentReference?: string;
       transactionDate: string;
       notes?: string;
+      idempotencyKey?: string;
     },
   ): Promise<ContributionItem> {
     return apiRequest<ContributionItem>(`/accounts/${accountId}/contributions`, {
@@ -601,6 +613,7 @@ export const expensesApi = {
       payee: string;
       amount: string;
       requestedPaymentDate?: string;
+      idempotencyKey?: string;
     },
   ): Promise<ExpenseItem> {
     return apiRequest<ExpenseItem>(`/accounts/${accountId}/expenses`, {
@@ -621,7 +634,7 @@ export const expensesApi = {
   pay(
     accountId: string,
     expenseId: string,
-    payload: { paymentMethod: string; paymentReference: string },
+    payload: { paymentMethod: string; paymentReference: string; idempotencyKey?: string },
   ): Promise<ExpenseItem> {
     return apiRequest<ExpenseItem>(`/accounts/${accountId}/expenses/${expenseId}/pay`, {
       method: 'POST',
@@ -662,6 +675,7 @@ export const sharesApi = {
       paymentMethod: string;
       paymentReference?: string;
       reason?: string;
+      idempotencyKey?: string;
     },
   ): Promise<ShareTransactionItem> {
     return apiRequest<ShareTransactionItem>(`/accounts/${accountId}/shares/purchase`, {
@@ -677,6 +691,7 @@ export const sharesApi = {
       paymentMethod: string;
       paymentReference?: string;
       reason: string;
+      idempotencyKey?: string;
     },
   ): Promise<ShareTransactionItem> {
     return apiRequest<ShareTransactionItem>(`/accounts/${accountId}/shares/redeem`, {
@@ -691,6 +706,7 @@ export const sharesApi = {
       toUserId: string;
       shares: string;
       reason: string;
+      idempotencyKey?: string;
     },
   ): Promise<unknown> {
     return apiRequest(`/accounts/${accountId}/shares/transfer`, {
@@ -739,7 +755,13 @@ export const savingsLendingApi = {
   },
   depositSavings(
     accountId: string,
-    payload: { userId?: string; amount: string; paymentMethod: string; paymentReference?: string },
+    payload: {
+      userId?: string;
+      amount: string;
+      paymentMethod: string;
+      paymentReference?: string;
+      idempotencyKey?: string;
+    },
   ): Promise<unknown> {
     return apiRequest(`/accounts/${accountId}/savings/deposits`, {
       method: 'POST',
@@ -748,7 +770,13 @@ export const savingsLendingApi = {
   },
   withdrawSavings(
     accountId: string,
-    payload: { userId?: string; amount: string; paymentMethod: string; paymentReference?: string },
+    payload: {
+      userId?: string;
+      amount: string;
+      paymentMethod: string;
+      paymentReference?: string;
+      idempotencyKey?: string;
+    },
   ): Promise<unknown> {
     return apiRequest(`/accounts/${accountId}/savings/withdrawals`, {
       method: 'POST',
@@ -804,23 +832,28 @@ export const savingsLendingApi = {
   disburseLoan(
     accountId: string,
     loanId: string,
-    payload: { paymentMethod: string; paymentReference?: string },
+    payload: { paymentMethod: string; paymentReference?: string; idempotencyKey?: string },
   ): Promise<LoanItem> {
     return apiRequest<LoanItem>(`/accounts/${accountId}/loans/${loanId}/disburse`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
   },
-  assessInterest(accountId: string, loanId: string): Promise<unknown> {
+  assessInterest(accountId: string, loanId: string, idempotencyKey?: string): Promise<unknown> {
     return apiRequest(`/accounts/${accountId}/loans/${loanId}/assess-interest`, {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(idempotencyKey ? { idempotencyKey } : {}),
     });
   },
   recordRepayment(
     accountId: string,
     loanId: string,
-    payload: { amount: string; paymentMethod: string; paymentReference?: string },
+    payload: {
+      amount: string;
+      paymentMethod: string;
+      paymentReference?: string;
+      idempotencyKey?: string;
+    },
   ): Promise<unknown> {
     return apiRequest(`/accounts/${accountId}/loans/${loanId}/repayments`, {
       method: 'POST',
@@ -849,7 +882,13 @@ export const welfareApi = {
   },
   recordContribution(
     accountId: string,
-    payload: { amount: string; paymentMethod: string; paymentReference?: string; notes?: string },
+    payload: {
+      amount: string;
+      paymentMethod: string;
+      paymentReference?: string;
+      notes?: string;
+      idempotencyKey?: string;
+    },
   ): Promise<unknown> {
     return apiRequest(`/accounts/${accountId}/welfare/contributions`, {
       method: 'POST',
@@ -878,7 +917,7 @@ export const welfareApi = {
   disburseRequest(
     accountId: string,
     requestId: string,
-    payload: { paymentMethod: string; paymentReference: string },
+    payload: { paymentMethod: string; paymentReference: string; idempotencyKey?: string },
   ): Promise<unknown> {
     return apiRequest(`/accounts/${accountId}/welfare/requests/${requestId}/disburse`, {
       method: 'POST',
@@ -1027,5 +1066,36 @@ export const reconciliationApi = {
       throw new ApiError(response.status, await parseErrorMessage(response));
     }
     return response.blob();
+  },
+};
+
+export const notificationsApi = {
+  list(params?: { unreadOnly?: boolean; limit?: number; offset?: number }): Promise<NotificationListResponse> {
+    const query = new URLSearchParams();
+    if (params?.unreadOnly) query.set('unreadOnly', 'true');
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    if (params?.offset !== undefined) query.set('offset', String(params.offset));
+    const qs = query.toString();
+    return apiRequest<NotificationListResponse>(`/notifications${qs ? `?${qs}` : ''}`, {
+      method: 'GET',
+    });
+  },
+  getUnreadCount(): Promise<{ unreadCount: number }> {
+    return apiRequest<{ unreadCount: number }>('/notifications/unread-count', { method: 'GET' });
+  },
+  getById(notificationId: string): Promise<NotificationItem> {
+    return apiRequest<NotificationItem>(`/notifications/${notificationId}`, { method: 'GET' });
+  },
+  markAsRead(notificationId: string): Promise<NotificationItem> {
+    return apiRequest<NotificationItem>(`/notifications/${notificationId}/read`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+  markAllAsRead(): Promise<{ updatedCount: number }> {
+    return apiRequest<{ updatedCount: number }>('/notifications/read-all', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
   },
 };

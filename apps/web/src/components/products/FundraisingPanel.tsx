@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { fundraisingApi } from '../../services/apiClient';
-import type { ContributionItem, FundraisingSummary, PledgeItem } from '../../types/api';
+import type {
+  AccountStatus,
+  ContributionItem,
+  FundraisingSummary,
+  PledgeItem,
+} from '../../types/api';
+import { createIdempotencyKey } from '../../utils/idempotency';
 
 interface FundraisingPanelProps {
   accountId: string;
   currency: string;
+  accountStatus?: AccountStatus;
   permissions: string[];
   onLedgerUpdated: () => Promise<void>;
 }
@@ -12,6 +19,7 @@ interface FundraisingPanelProps {
 export function FundraisingPanel({
   accountId,
   currency,
+  accountStatus = 'ACTIVE',
   permissions,
   onLedgerUpdated,
 }: FundraisingPanelProps) {
@@ -38,7 +46,15 @@ export function FundraisingPanel({
   const [contribAmount, setContribAmount] = useState('');
   const [contribMethod, setContribMethod] = useState('MPESA');
   const [contribRef, setContribRef] = useState('');
+  const [contribIdempotencyKey, setContribIdempotencyKey] = useState(() => createIdempotencyKey());
+  const [contribTxDate, setContribTxDate] = useState<string | null>(null);
 
+  const [savingCampaign, setSavingCampaign] = useState(false);
+  const [submittingPledge, setSubmittingPledge] = useState(false);
+  const [submittingContrib, setSubmittingContrib] = useState(false);
+  const [busyActionId, setBusyActionId] = useState<string | null>(null);
+
+  const isAccountActive = accountStatus === 'ACTIVE';
   const canManageSettings = permissions.includes('MANAGE_ACCOUNT_SETTINGS');
   const canRecord = permissions.includes('RECORD_TRANSACTION');
   const canManageTx = permissions.includes('MANAGE_TRANSACTIONS');
@@ -73,25 +89,31 @@ export function FundraisingPanel({
 
   async function handleSaveCampaign(event: FormEvent) {
     event.preventDefault();
+    if (savingCampaign || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setSavingCampaign(true);
     try {
       await fundraisingApi.upsertCampaign(accountId, {
         targetAmount: targetAmount.trim(),
         startDate: new Date(`${startDate}T00:00:00.000Z`).toISOString(),
         endDate: endDate ? new Date(`${endDate}T23:59:59.000Z`).toISOString() : null,
       });
-      await loadData();
+      await Promise.all([loadData(), onLedgerUpdated()]);
       setFeedback('Fundraising campaign target saved.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save campaign.');
+    } finally {
+      setSavingCampaign(false);
     }
   }
 
   async function handleCreatePledge(event: FormEvent) {
     event.preventDefault();
+    if (submittingPledge || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setSubmittingPledge(true);
     try {
       await fundraisingApi.createPledge(accountId, {
         pledgerName: pledgerName.trim() || undefined,
@@ -101,17 +123,30 @@ export function FundraisingPanel({
       setPledgerName('');
       setPledgeAmount('');
       setPledgeDesc('');
-      await loadData();
+      await Promise.all([loadData(), onLedgerUpdated()]);
       setFeedback('Pledge recorded (pledges do not increase cash balance until contributed).');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to record pledge.');
+    } finally {
+      setSubmittingPledge(false);
     }
+  }
+
+  function resetContribKey() {
+    setContribIdempotencyKey(createIdempotencyKey());
+    setContribTxDate(null);
   }
 
   async function handleRecordContribution(event: FormEvent) {
     event.preventDefault();
+    if (submittingContrib || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setSubmittingContrib(true);
+    const txDate = contribTxDate ?? new Date().toISOString();
+    if (!contribTxDate) {
+      setContribTxDate(txDate);
+    }
     try {
       await fundraisingApi.recordContribution(accountId, {
         pledgeId: contribPledgeId || undefined,
@@ -119,42 +154,54 @@ export function FundraisingPanel({
         amount: contribAmount.trim(),
         paymentMethod: contribMethod,
         paymentReference: contribRef.trim() || undefined,
-        transactionDate: new Date().toISOString(),
+        transactionDate: txDate,
+        idempotencyKey: contribIdempotencyKey,
       });
       setContribPledgeId('');
       setContribName('');
       setContribAmount('');
       setContribRef('');
+      resetContribKey();
       await Promise.all([loadData(), onLedgerUpdated()]);
       setFeedback('Contribution recorded and posted to double-entry ledger.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to record contribution.');
+    } finally {
+      setSubmittingContrib(false);
     }
   }
 
   async function handleReverseContribution(contributionId: string) {
+    if (busyActionId || !isAccountActive) return;
     const reason = window.prompt('Reason for reversing this contribution:');
     if (!reason || reason.trim().length < 3) return;
     setError(null);
     setFeedback(null);
+    setBusyActionId(contributionId);
     try {
       await fundraisingApi.reverseContribution(accountId, contributionId, reason.trim());
       await Promise.all([loadData(), onLedgerUpdated()]);
       setFeedback('Contribution reversed in ledger and pledge fulfilment updated.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to reverse contribution.');
+    } finally {
+      setBusyActionId(null);
     }
   }
 
   async function handleCancelPledge(pledgeId: string) {
+    if (busyActionId || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setBusyActionId(pledgeId);
     try {
       await fundraisingApi.cancelPledge(accountId, pledgeId);
-      await loadData();
+      await Promise.all([loadData(), onLedgerUpdated()]);
       setFeedback('Pledge cancelled.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to cancel pledge.');
+    } finally {
+      setBusyActionId(null);
     }
   }
 
@@ -183,7 +230,9 @@ export function FundraisingPanel({
           <div className="metric">
             <dt>Target</dt>
             <dd>
-              {currency} {summary.targetAmount}
+              {Number(summary.targetAmount) > 0
+                ? `${currency} ${summary.targetAmount}`
+                : 'Target not set'}
             </dd>
           </div>
           <div className="metric">
@@ -212,12 +261,16 @@ export function FundraisingPanel({
           </div>
           <div className="metric">
             <dt>Progress</dt>
-            <dd>{summary.completionPercentage}%</dd>
+            <dd>
+              {summary.completionPercentage !== null
+                ? `${summary.completionPercentage}%`
+                : 'Target not set'}
+            </dd>
           </div>
         </dl>
       )}
 
-      {canManageSettings && (
+      {canManageSettings && isAccountActive && (
         <form className="form-stack subcard" onSubmit={handleSaveCampaign}>
           <h3 className="card-title">Campaign Target &amp; Dates</h3>
           <div className="form-grid">
@@ -253,15 +306,16 @@ export function FundraisingPanel({
             </div>
           </div>
           <div>
-            <button type="submit" className="btn btn-sm">
-              Save Campaign
+            <button type="submit" className="btn btn-sm" disabled={savingCampaign}>
+              {savingCampaign ? 'Saving…' : 'Save Campaign'}
             </button>
           </div>
         </form>
       )}
 
-      <div className="form-grid" style={{ marginTop: '1rem' }}>
-        <form className="form-stack subcard" onSubmit={handleCreatePledge}>
+      {isAccountActive && (
+        <div className="form-grid" style={{ marginTop: '1rem' }}>
+          <form className="form-stack subcard" onSubmit={handleCreatePledge}>
           <h3 className="card-title">Record Pledge</h3>
           <div className="field">
             <label htmlFor="pl-name">Pledger Name (optional for self)</label>
@@ -294,8 +348,8 @@ export function FundraisingPanel({
               placeholder="Medical support pledge"
             />
           </div>
-          <button type="submit" className="btn btn-sm">
-            Submit Pledge
+          <button type="submit" className="btn btn-sm" disabled={submittingPledge}>
+            {submittingPledge ? 'Submitting…' : 'Submit Pledge'}
           </button>
         </form>
 
@@ -307,7 +361,10 @@ export function FundraisingPanel({
               <select
                 id="ct-pledge"
                 value={contribPledgeId}
-                onChange={(e) => setContribPledgeId(e.target.value)}
+                onChange={(e) => {
+                  setContribPledgeId(e.target.value);
+                  resetContribKey();
+                }}
               >
                 <option value="">Direct contribution (no pledge)</option>
                 {pledges
@@ -325,7 +382,10 @@ export function FundraisingPanel({
                 id="ct-name"
                 type="text"
                 value={contribName}
-                onChange={(e) => setContribName(e.target.value)}
+                onChange={(e) => {
+                  setContribName(e.target.value);
+                  resetContribKey();
+                }}
                 placeholder="Defaults to your name"
               />
             </div>
@@ -335,7 +395,10 @@ export function FundraisingPanel({
                 id="ct-amt"
                 type="text"
                 value={contribAmount}
-                onChange={(e) => setContribAmount(e.target.value)}
+                onChange={(e) => {
+                  setContribAmount(e.target.value);
+                  resetContribKey();
+                }}
                 placeholder="5000.00"
                 required
               />
@@ -346,7 +409,10 @@ export function FundraisingPanel({
                 <select
                   id="ct-method"
                   value={contribMethod}
-                  onChange={(e) => setContribMethod(e.target.value)}
+                  onChange={(e) => {
+                    setContribMethod(e.target.value);
+                    resetContribKey();
+                  }}
                 >
                   <option value="MPESA">M-Pesa</option>
                   <option value="BANK_TRANSFER">Bank Transfer</option>
@@ -359,17 +425,21 @@ export function FundraisingPanel({
                   id="ct-ref"
                   type="text"
                   value={contribRef}
-                  onChange={(e) => setContribRef(e.target.value)}
+                  onChange={(e) => {
+                    setContribRef(e.target.value);
+                    resetContribKey();
+                  }}
                   placeholder="MPESA-REF"
                 />
               </div>
             </div>
-            <button type="submit" className="btn btn-sm">
-              Post Contribution
+            <button type="submit" className="btn btn-sm" disabled={submittingContrib}>
+              {submittingContrib ? 'Posting…' : 'Post Contribution'}
             </button>
           </form>
         )}
-      </div>
+        </div>
+      )}
 
       <h3 className="card-title" style={{ marginTop: '1.25rem' }}>
         Pledges ({pledges.length})
@@ -402,13 +472,14 @@ export function FundraisingPanel({
                     <span className="pill">{p.status}</span>
                   </td>
                   <td>
-                    {p.status === 'PENDING' && (
+                    {p.status === 'PENDING' && isAccountActive && (
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
+                        disabled={busyActionId === p.id}
                         onClick={() => void handleCancelPledge(p.id)}
                       >
-                        Cancel
+                        {busyActionId === p.id ? 'Cancelling…' : 'Cancel'}
                       </button>
                     )}
                   </td>
@@ -442,6 +513,14 @@ export function FundraisingPanel({
                   <td>{c.contributorName ?? 'Member'}</td>
                   <td>
                     {c.currency} {c.amount}
+                    {c.pledgeId &&
+                      c.unallocatedAmount &&
+                      Number(c.unallocatedAmount) > 0 && (
+                        <div className="card-subtitle">
+                          Pledge: {c.currency} {c.allocatedToPledgeAmount ?? '0.00'} · Excess:{' '}
+                          {c.currency} {c.unallocatedAmount}
+                        </div>
+                      )}
                   </td>
                   <td>
                     {c.paymentMethod} {c.paymentReference ? `(${c.paymentReference})` : ''}
@@ -451,13 +530,14 @@ export function FundraisingPanel({
                   </td>
                   {canManageTx && (
                     <td>
-                      {c.verificationStatus !== 'REVERSED' && (
+                      {c.verificationStatus !== 'REVERSED' && isAccountActive && (
                         <button
                           type="button"
                           className="btn btn-danger btn-sm"
+                          disabled={busyActionId === c.id}
                           onClick={() => void handleReverseContribution(c.id)}
                         >
-                          Reverse
+                          {busyActionId === c.id ? 'Reversing…' : 'Reverse'}
                         </button>
                       )}
                     </td>

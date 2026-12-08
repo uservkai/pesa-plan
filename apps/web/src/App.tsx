@@ -8,27 +8,11 @@ import { DashboardPage } from './pages/DashboardPage';
 import { GroupDetailPage } from './pages/GroupDetailPage';
 import { GroupsPage } from './pages/GroupsPage';
 import { LoginPage } from './pages/LoginPage';
+import { NotificationsPage } from './pages/NotificationsPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { RegisterPage } from './pages/RegisterPage';
+import { ReportsPage } from './pages/ReportsPage';
 import { TransactionsPage } from './pages/TransactionsPage';
-
-interface PlaceholderModuleProps {
-  title: string;
-  phase: string;
-  description: string;
-}
-
-function ModuleRoadmapNotice({ title, phase, description }: PlaceholderModuleProps) {
-  return (
-    <section className="card">
-      <h2 className="card-title">{title}</h2>
-      <p className="card-subtitle">
-        Scheduled for <strong>{phase}</strong> in the SRS implementation plan.
-      </p>
-      <p className="body-copy">{description}</p>
-    </section>
-  );
-}
 
 function ProtectedLayout({ children }: { children: ReactNode }) {
   const { user, initializing } = useAuth();
@@ -146,11 +130,7 @@ export function App() {
           path="/reconciliation"
           element={
             <ProtectedLayout>
-              <ModuleRoadmapNotice
-                title="External Statement Reconciliation"
-                phase="Phase 8"
-                description="CSV and XLSX statement imports, duplicate detection, and assisted transaction matching will be enabled in Phase 8."
-              />
+              <ReportsPage mode="reconciliation" />
             </ProtectedLayout>
           }
         />
@@ -158,11 +138,15 @@ export function App() {
           path="/reports"
           element={
             <ProtectedLayout>
-              <ModuleRoadmapNotice
-                title="Financial Reports & Statements"
-                phase="Phase 9"
-                description="Ledger-derived statements and CSV/PDF exports will be enabled once financial workflows are active."
-              />
+              <ReportsPage mode="reports" />
+            </ProtectedLayout>
+          }
+        />
+        <Route
+          path="/notifications"
+          element={
+            <ProtectedLayout>
+              <NotificationsPage />
             </ProtectedLayout>
           }
         />

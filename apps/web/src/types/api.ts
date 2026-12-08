@@ -117,6 +117,10 @@ export type AccountType =
 
 export type AccountStatus = 'DRAFT' | 'ACTIVE' | 'SUSPENDED' | 'CLOSED';
 export type ContributionVisibility = 'TRANSPARENT' | 'PRIVATE';
+export type ReconciliationPolicy =
+  | 'INTERNAL_ONLY'
+  | 'EXTERNAL_RECONCILIATION_OPTIONAL'
+  | 'EXTERNAL_RECONCILIATION_REQUIRED';
 
 export interface FinancialAccountSummary {
   id: string;
@@ -128,6 +132,7 @@ export interface FinancialAccountSummary {
   currency: string;
   status: AccountStatus;
   contributionVisibility: ContributionVisibility;
+  reconciliationPolicy?: ReconciliationPolicy;
   createdAt: string;
   recordedBalance: string;
   postedTransactionCount: number;
@@ -140,6 +145,15 @@ export interface FinancialAccountDetail extends FinancialAccountSummary {
   totalDebits: string;
   totalCredits: string;
   isLedgerBalanced: boolean;
+  closedAt?: string | null;
+  closedBy?: { id: string; fullName: string; email: string } | null;
+  reopenedAt?: string | null;
+  reopenedBy?: { id: string; fullName: string; email: string } | null;
+  lastReopenReason?: string | null;
+  reopenCount?: number;
+  configuration?: {
+    reconciliationPolicy: ReconciliationPolicy;
+  } | null;
 }
 
 export interface LedgerAccountItem {
@@ -173,6 +187,7 @@ export interface FinancialIntegrityIssue {
 
 export interface FinancialIntegrityReport {
   isHealthy: boolean;
+  reconciliationPolicy?: ReconciliationPolicy;
   recordedBalance: string;
   isLedgerBalanced: boolean;
   summary: {
@@ -182,6 +197,7 @@ export interface FinancialIntegrityReport {
     paidExpensesMissingTx: number;
     paidWelfareMissingTx: number;
     reversedContributionsNotSynced: number;
+    overAllocatedPledgeCount?: number;
   };
   issues: FinancialIntegrityIssue[];
 }
@@ -264,7 +280,7 @@ export interface FundraisingSummary {
   totalApprovedExpenses: string;
   totalPaidExpenses: string;
   remainingRecordedBalance: string;
-  completionPercentage: string;
+  completionPercentage: string | null;
   myTotalPledged: string;
   myTotalContributed: string;
   canViewIndividualContributions: boolean;
@@ -291,6 +307,8 @@ export interface ContributionItem {
   contributorType: string;
   contributorName: string | null;
   amount: string;
+  allocatedToPledgeAmount?: string;
+  unallocatedAmount?: string;
   currency: string;
   paymentMethod: string;
   paymentReference: string | null;
@@ -649,4 +667,30 @@ export interface AccountMemberItem {
   user: { id: string; fullName: string; email: string; phone: string | null };
   role: RoleSummary;
   permissionOverrides: Array<{ permissionCode: string; granted: boolean }>;
+}
+
+export interface NotificationItem {
+  id: string;
+  userId: string;
+  groupId: string | null;
+  financialAccountId: string | null;
+  type: string;
+  title: string;
+  message: string;
+  metadata?: Record<string, unknown> | null;
+  isRead: boolean;
+  readAt: string | null;
+  createdAt: string;
+  group?: { id: string; name: string } | null;
+  financialAccount?: { id: string; name: string; accountType: AccountType } | null;
+  canNavigateToGroup?: boolean;
+  canNavigateToAccount?: boolean;
+}
+
+export interface NotificationListResponse {
+  items: NotificationItem[];
+  total: number;
+  unreadCount: number;
+  limit: number;
+  offset: number;
 }

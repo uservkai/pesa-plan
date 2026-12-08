@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { savingsLendingApi } from '../../services/apiClient';
 import type {
+  AccountStatus,
   LoanApplicationItem,
   LoanConfigurationItem,
   LoanItem,
   SavingsSummary,
 } from '../../types/api';
+import { createIdempotencyKey } from '../../utils/idempotency';
 
 interface SavingsLendingPanelProps {
   accountId: string;
   currency: string;
+  accountStatus?: AccountStatus;
   permissions: string[];
   onLedgerUpdated: () => Promise<void>;
 }
@@ -17,6 +20,7 @@ interface SavingsLendingPanelProps {
 export function SavingsLendingPanel({
   accountId,
   currency,
+  accountStatus = 'ACTIVE',
   permissions,
   onLedgerUpdated,
 }: SavingsLendingPanelProps) {
@@ -45,7 +49,14 @@ export function SavingsLendingPanel({
   const [reqAmount, setReqAmount] = useState('');
   const [reqPurpose, setReqPurpose] = useState('');
   const [reqMonths, setReqMonths] = useState('6');
+  const [savIdempotencyKey, setSavIdempotencyKey] = useState(() => createIdempotencyKey());
+  const [submittingSav, setSubmittingSav] = useState(false);
+  const [submittingLoanApp, setSubmittingLoanApp] = useState(false);
+  const [savingRules, setSavingRules] = useState(false);
+  const [savingLoanCfg, setSavingLoanCfg] = useState(false);
+  const [busyLoanId, setBusyLoanId] = useState<string | null>(null);
 
+  const isAccountActive = accountStatus === 'ACTIVE';
   const canRecord = permissions.includes('RECORD_TRANSACTION');
   const canManageTx = permissions.includes('MANAGE_TRANSACTIONS');
   const canManageSettings = permissions.includes('MANAGE_ACCOUNT_SETTINGS');
@@ -87,49 +98,63 @@ export function SavingsLendingPanel({
 
   async function handleDeposit(event: FormEvent) {
     event.preventDefault();
+    if (submittingSav || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setSubmittingSav(true);
     try {
       await savingsLendingApi.depositSavings(accountId, {
         amount: savAmount.trim(),
         paymentMethod: savMethod,
         paymentReference: savRef.trim() || undefined,
+        idempotencyKey: savIdempotencyKey,
       });
       setSavAmount('');
       setSavRef('');
+      setSavIdempotencyKey(createIdempotencyKey());
       await Promise.all([loadData(), onLedgerUpdated()]);
       setFeedback('Savings deposit recorded and posted to ledger.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to record savings deposit.');
+    } finally {
+      setSubmittingSav(false);
     }
   }
 
   async function handleWithdraw() {
+    if (submittingSav || !isAccountActive) return;
     if (!savAmount.trim()) {
       setError('Enter an amount in the savings form before withdrawing.');
       return;
     }
     setError(null);
     setFeedback(null);
+    setSubmittingSav(true);
     try {
       await savingsLendingApi.withdrawSavings(accountId, {
         amount: savAmount.trim(),
         paymentMethod: savMethod,
         paymentReference: savRef.trim() || undefined,
+        idempotencyKey: savIdempotencyKey,
       });
       setSavAmount('');
       setSavRef('');
+      setSavIdempotencyKey(createIdempotencyKey());
       await Promise.all([loadData(), onLedgerUpdated()]);
       setFeedback('Savings withdrawal recorded and posted to ledger.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to withdraw savings.');
+    } finally {
+      setSubmittingSav(false);
     }
   }
 
   async function handleSaveWithdrawalRules(event: FormEvent) {
     event.preventDefault();
+    if (savingRules || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setSavingRules(true);
     try {
       await savingsLendingApi.upsertSavingsConfig(accountId, {
         allowWithdrawals,
@@ -139,13 +164,17 @@ export function SavingsLendingPanel({
       setFeedback('Savings withdrawal rules updated.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update withdrawal rules.');
+    } finally {
+      setSavingRules(false);
     }
   }
 
   async function handleSaveLoanConfig(event: FormEvent) {
     event.preventDefault();
+    if (savingLoanCfg || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setSavingLoanCfg(true);
     try {
       await savingsLendingApi.upsertLoanConfig(accountId, {
         monthlyInterestRate: monthlyRate.trim(),
@@ -156,13 +185,17 @@ export function SavingsLendingPanel({
       setFeedback('Loan configuration saved.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save loan configuration.');
+    } finally {
+      setSavingLoanCfg(false);
     }
   }
 
   async function handleApplyLoan(event: FormEvent) {
     event.preventDefault();
+    if (submittingLoanApp || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setSubmittingLoanApp(true);
     try {
       await savingsLendingApi.createApplication(accountId, {
         requestedAmount: reqAmount.trim(),
@@ -175,59 +208,81 @@ export function SavingsLendingPanel({
       setFeedback('Loan application submitted (awaiting approval).');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to submit loan application.');
+    } finally {
+      setSubmittingLoanApp(false);
     }
   }
 
   async function handleReviewApplication(applicationId: string, decision: 'APPROVED' | 'REJECTED') {
+    if (busyLoanId || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setBusyLoanId(applicationId);
     try {
       await savingsLendingApi.reviewApplication(accountId, applicationId, { decision });
       await loadData();
       setFeedback(`Loan application ${decision.toLowerCase()}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to review loan application.');
+    } finally {
+      setBusyLoanId(null);
     }
   }
 
   async function handleDisburse(loanId: string) {
+    if (busyLoanId || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setBusyLoanId(loanId);
     try {
-      await savingsLendingApi.disburseLoan(accountId, loanId, { paymentMethod: 'MPESA' });
+      await savingsLendingApi.disburseLoan(accountId, loanId, {
+        paymentMethod: 'MPESA',
+        idempotencyKey: createIdempotencyKey(),
+      });
       await Promise.all([loadData(), onLedgerUpdated()]);
       setFeedback('Loan disbursed and posted to ledger.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to disburse loan.');
+    } finally {
+      setBusyLoanId(null);
     }
   }
 
   async function handleAssessInterest(loanId: string) {
+    if (busyLoanId || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setBusyLoanId(loanId);
     try {
-      await savingsLendingApi.assessInterest(accountId, loanId);
+      await savingsLendingApi.assessInterest(accountId, loanId, createIdempotencyKey());
       await Promise.all([loadData(), onLedgerUpdated()]);
       setFeedback('Monthly interest assessed and posted to ledger.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to assess interest.');
+    } finally {
+      setBusyLoanId(null);
     }
   }
 
   async function handleRepay(loanId: string) {
+    if (busyLoanId || !isAccountActive) return;
     const amt = window.prompt('Enter repayment amount:');
     if (!amt || !amt.trim()) return;
     setError(null);
     setFeedback(null);
+    setBusyLoanId(loanId);
     try {
       await savingsLendingApi.recordRepayment(accountId, loanId, {
         amount: amt.trim(),
         paymentMethod: 'MPESA',
+        idempotencyKey: createIdempotencyKey(),
       });
       await Promise.all([loadData(), onLedgerUpdated()]);
       setFeedback('Loan repayment recorded and allocated.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to record repayment.');
+    } finally {
+      setBusyLoanId(null);
     }
   }
 
@@ -270,7 +325,8 @@ export function SavingsLendingPanel({
         </dl>
       )}
 
-      <div className="form-grid" style={{ marginTop: '1rem' }}>
+      {isAccountActive && (
+        <div className="form-grid" style={{ marginTop: '1rem' }}>
         {canRecord && (
           <form className="form-stack subcard" onSubmit={handleDeposit}>
             <h3 className="card-title">Member Savings</h3>
@@ -280,7 +336,10 @@ export function SavingsLendingPanel({
                 id="sav-amt"
                 type="text"
                 value={savAmount}
-                onChange={(e) => setSavAmount(e.target.value)}
+                onChange={(e) => {
+                  setSavAmount(e.target.value);
+                  setSavIdempotencyKey(createIdempotencyKey());
+                }}
                 placeholder="2000.00"
                 required
               />
@@ -307,13 +366,14 @@ export function SavingsLendingPanel({
               />
             </div>
             <div className="action-row">
-              <button type="submit" className="btn btn-sm">
-                Deposit Savings
+              <button type="submit" className="btn btn-sm" disabled={submittingSav}>
+                {submittingSav ? 'Processing…' : 'Deposit Savings'}
               </button>
               {canManageTx && (
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
+                  disabled={submittingSav}
                   onClick={() => void handleWithdraw()}
                 >
                   Withdraw
@@ -359,13 +419,14 @@ export function SavingsLendingPanel({
               required
             />
           </div>
-          <button type="submit" className="btn btn-sm">
-            Submit Loan Application
+          <button type="submit" className="btn btn-sm" disabled={submittingLoanApp}>
+            {submittingLoanApp ? 'Submitting…' : 'Submit Loan Application'}
           </button>
         </form>
-      </div>
+        </div>
+      )}
 
-      {canManageSettings && (
+      {canManageSettings && isAccountActive && (
         <div className="form-grid" style={{ marginTop: '1rem' }}>
           <form className="form-stack subcard" onSubmit={handleSaveWithdrawalRules}>
             <h3 className="card-title">Savings Withdrawal Rules</h3>
@@ -390,8 +451,8 @@ export function SavingsLendingPanel({
               />
             </div>
             <div>
-              <button type="submit" className="btn btn-sm">
-                Save Withdrawal Rules
+              <button type="submit" className="btn btn-sm" disabled={savingRules}>
+                {savingRules ? 'Saving…' : 'Save Withdrawal Rules'}
               </button>
             </div>
           </form>
@@ -433,8 +494,8 @@ export function SavingsLendingPanel({
               </div>
             </div>
             <div>
-              <button type="submit" className="btn btn-sm">
-                Save Loan Settings
+              <button type="submit" className="btn btn-sm" disabled={savingLoanCfg}>
+                {savingLoanCfg ? 'Saving…' : 'Save Loan Settings'}
               </button>
             </div>
           </form>
@@ -472,11 +533,12 @@ export function SavingsLendingPanel({
                     </td>
                     {canManageLoans && (
                       <td>
-                        {app.status === 'PENDING' && (
+                        {app.status === 'PENDING' && isAccountActive && (
                           <div className="action-row">
                             <button
                               type="button"
                               className="btn btn-sm"
+                              disabled={busyLoanId === app.id}
                               onClick={() => void handleReviewApplication(app.id, 'APPROVED')}
                             >
                               Approve
@@ -484,6 +546,7 @@ export function SavingsLendingPanel({
                             <button
                               type="button"
                               className="btn btn-danger btn-sm"
+                              disabled={busyLoanId === app.id}
                               onClick={() => void handleReviewApplication(app.id, 'REJECTED')}
                             >
                               Reject
@@ -537,33 +600,42 @@ export function SavingsLendingPanel({
                     </td>
                     <td>
                       <div className="action-row">
-                        {canManageLoans && canManageTx && !loan.disbursedAt && (
+                        {canManageLoans && canManageTx && !loan.disbursedAt && isAccountActive && (
                           <button
                             type="button"
                             className="btn btn-sm"
+                            disabled={busyLoanId === loan.id}
                             onClick={() => void handleDisburse(loan.id)}
                           >
                             Disburse
                           </button>
                         )}
-                        {canManageLoans && loan.disbursedAt && loan.status !== 'PAID_OFF' && (
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => void handleAssessInterest(loan.id)}
-                          >
-                            Assess Interest
-                          </button>
-                        )}
-                        {canManageTx && loan.disbursedAt && loan.status !== 'PAID_OFF' && (
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => void handleRepay(loan.id)}
-                          >
-                            Record Repayment
-                          </button>
-                        )}
+                        {canManageLoans &&
+                          loan.disbursedAt &&
+                          loan.status !== 'PAID_OFF' &&
+                          isAccountActive && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              disabled={busyLoanId === loan.id}
+                              onClick={() => void handleAssessInterest(loan.id)}
+                            >
+                              Assess Interest
+                            </button>
+                          )}
+                        {canManageTx &&
+                          loan.disbursedAt &&
+                          loan.status !== 'PAID_OFF' &&
+                          isAccountActive && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={busyLoanId === loan.id}
+                              onClick={() => void handleRepay(loan.id)}
+                            >
+                              Record Repayment
+                            </button>
+                          )}
                         {loan.schedules.length > 0 && (
                           <button
                             type="button"

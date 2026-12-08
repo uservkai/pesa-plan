@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { reconciliationApi } from '../../services/apiClient';
 import type {
+  AccountStatus,
   ExternalStatementItem,
+  ReconciliationPolicy,
   ReconciliationSessionDetail,
   ReconciliationSessionItem,
   StatementUploadPreview,
@@ -10,6 +12,8 @@ import type {
 interface ReconciliationPanelProps {
   accountId: string;
   currency: string;
+  accountStatus?: AccountStatus;
+  reconciliationPolicy?: ReconciliationPolicy;
   permissions: string[];
   onLedgerUpdated: () => Promise<void>;
 }
@@ -17,6 +21,8 @@ interface ReconciliationPanelProps {
 export function ReconciliationPanel({
   accountId,
   currency,
+  accountStatus = 'ACTIVE',
+  reconciliationPolicy = 'EXTERNAL_RECONCILIATION_OPTIONAL',
   permissions,
   onLedgerUpdated,
 }: ReconciliationPanelProps) {
@@ -49,6 +55,7 @@ export function ReconciliationPanel({
   const [disputeTargetId, setDisputeTargetId] = useState<string | null>(null);
   const [disputeReason, setDisputeReason] = useState('');
 
+  const isAccountActive = accountStatus === 'ACTIVE';
   const canReconcile = permissions.includes('RECONCILE_TRANSACTIONS');
   const canExport = permissions.includes('EXPORT_REPORTS');
 
@@ -277,6 +284,15 @@ export function ReconciliationPanel({
         </div>
       </div>
 
+      <div className="status-banner" style={{ marginBottom: '0.75rem' }}>
+        <strong>Reconciliation Policy:</strong>{' '}
+        {reconciliationPolicy === 'INTERNAL_ONLY'
+          ? 'Internal Ledger Only — This account operates using internal bookkeeping without mandatory external bank/M-Pesa statements. Absence of external statements is not an integrity failure, and internal balances are not presented as externally verified.'
+          : reconciliationPolicy === 'EXTERNAL_RECONCILIATION_REQUIRED'
+            ? 'External Reconciliation Required — Unreconciled posted transactions and unresolved discrepancies are reported as governance warnings.'
+            : 'External Reconciliation Optional — You can import statements when available; internal ledger bookkeeping remains usable without an imported statement.'}
+      </div>
+
       {feedback && <div className="status-banner status-success">{feedback}</div>}
       {error && (
         <div className="status-banner status-error" role="alert">
@@ -284,7 +300,7 @@ export function ReconciliationPanel({
         </div>
       )}
 
-      {canReconcile && (
+      {canReconcile && isAccountActive && (
         <div className="form-grid" style={{ marginTop: '0.75rem' }}>
           <form className="form-stack subcard" onSubmit={handleUploadPreview}>
             <h3 className="card-title">1. Upload External Statement</h3>

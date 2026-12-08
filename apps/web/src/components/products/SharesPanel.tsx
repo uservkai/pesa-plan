@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { sharesApi } from '../../services/apiClient';
-import type { DistributionItem, ShareSummary, ShareTransactionItem } from '../../types/api';
+import type {
+  AccountStatus,
+  DistributionItem,
+  ShareSummary,
+  ShareTransactionItem,
+} from '../../types/api';
+import { createIdempotencyKey } from '../../utils/idempotency';
 
 interface SharesPanelProps {
   accountId: string;
   currency: string;
+  accountStatus?: AccountStatus;
   permissions: string[];
   onLedgerUpdated: () => Promise<void>;
 }
@@ -12,6 +19,7 @@ interface SharesPanelProps {
 export function SharesPanel({
   accountId,
   currency,
+  accountStatus = 'ACTIVE',
   permissions,
   onLedgerUpdated,
 }: SharesPanelProps) {
@@ -38,7 +46,15 @@ export function SharesPanel({
   const [distIncome, setDistIncome] = useState('');
   const [distExpenses, setDistExpenses] = useState('0.00');
   const [distAmount, setDistAmount] = useState('');
+  const [buyIdempotencyKey, setBuyIdempotencyKey] = useState(() => createIdempotencyKey());
+  const [redeemIdempotencyKey, setRedeemIdempotencyKey] = useState(() => createIdempotencyKey());
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [buying, setBuying] = useState(false);
+  const [redeeming, setRedeeming] = useState(false);
+  const [creatingDist, setCreatingDist] = useState(false);
+  const [busyDistId, setBusyDistId] = useState<string | null>(null);
 
+  const isAccountActive = accountStatus === 'ACTIVE';
   const canConfigure = permissions.includes('MANAGE_ACCOUNT_SETTINGS');
   const canManageShares = permissions.includes('MANAGE_SHARES');
   const canApprove = permissions.includes('APPROVE_EXPENSE');
@@ -74,8 +90,10 @@ export function SharesPanel({
 
   async function handleSaveConfig(event: FormEvent) {
     event.preventDefault();
+    if (savingConfig || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setSavingConfig(true);
     try {
       await sharesApi.upsertConfiguration(accountId, {
         shareValue: shareValue.trim(),
@@ -87,51 +105,67 @@ export function SharesPanel({
       setFeedback('Share configuration saved.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save share configuration.');
+    } finally {
+      setSavingConfig(false);
     }
   }
 
   async function handlePurchase(event: FormEvent) {
     event.preventDefault();
+    if (buying || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setBuying(true);
     try {
       await sharesApi.purchase(accountId, {
         shares: buyShares.trim(),
         paymentMethod: buyMethod,
         paymentReference: buyRef.trim() || undefined,
+        idempotencyKey: buyIdempotencyKey,
       });
       setBuyShares('');
       setBuyRef('');
+      setBuyIdempotencyKey(createIdempotencyKey());
       await Promise.all([loadData(), onLedgerUpdated()]);
       setFeedback('Share purchase recorded and posted to ledger.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to purchase shares.');
+    } finally {
+      setBuying(false);
     }
   }
 
   async function handleRedeem(event: FormEvent) {
     event.preventDefault();
+    if (redeeming || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setRedeeming(true);
     try {
       await sharesApi.redeem(accountId, {
         shares: redeemSharesCount.trim(),
         paymentMethod: redeemMethod,
         reason: redeemReason.trim(),
+        idempotencyKey: redeemIdempotencyKey,
       });
       setRedeemSharesCount('');
       setRedeemReason('');
+      setRedeemIdempotencyKey(createIdempotencyKey());
       await Promise.all([loadData(), onLedgerUpdated()]);
       setFeedback('Share redemption recorded and posted to ledger.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to redeem shares.');
+    } finally {
+      setRedeeming(false);
     }
   }
 
   async function handleCreateDistribution(event: FormEvent) {
     event.preventDefault();
+    if (creatingDist || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setCreatingDist(true);
     try {
       await sharesApi.createDistribution(accountId, {
         totalIncome: distIncome.trim(),
@@ -144,12 +178,16 @@ export function SharesPanel({
       setFeedback('Surplus distribution calculated and queued for approval.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create distribution.');
+    } finally {
+      setCreatingDist(false);
     }
   }
 
   async function handleApproveDistribution(distributionId: string) {
+    if (busyDistId || !isAccountActive) return;
     setError(null);
     setFeedback(null);
+    setBusyDistId(distributionId);
     try {
       await sharesApi.approveDistribution(accountId, distributionId, {
         paymentMethod: 'BANK_TRANSFER',
@@ -158,6 +196,8 @@ export function SharesPanel({
       setFeedback('Distribution approved and posted to ledger.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to approve distribution.');
+    } finally {
+      setBusyDistId(null);
     }
   }
 
@@ -249,14 +289,14 @@ export function SharesPanel({
             </div>
           </div>
           <div>
-            <button type="submit" className="btn btn-sm">
-              Save Share Configuration
+            <button type="submit" className="btn btn-sm" disabled={savingConfig || !isAccountActive}>
+              {savingConfig ? 'Saving…' : 'Save Share Configuration'}
             </button>
           </div>
         </form>
       )}
 
-      {canManageShares && (
+      {canManageShares && isAccountActive && (
         <div className="form-grid" style={{ marginTop: '1rem' }}>
           <form className="form-stack subcard" onSubmit={handlePurchase}>
             <h3 className="card-title">Record Share Purchase</h3>
@@ -266,7 +306,10 @@ export function SharesPanel({
                 id="sh-buy"
                 type="text"
                 value={buyShares}
-                onChange={(e) => setBuyShares(e.target.value)}
+                onChange={(e) => {
+                  setBuyShares(e.target.value);
+                  setBuyIdempotencyKey(createIdempotencyKey());
+                }}
                 placeholder="5"
                 required
               />
@@ -289,12 +332,15 @@ export function SharesPanel({
                 id="sh-buy-ref"
                 type="text"
                 value={buyRef}
-                onChange={(e) => setBuyRef(e.target.value)}
+                onChange={(e) => {
+                  setBuyRef(e.target.value);
+                  setBuyIdempotencyKey(createIdempotencyKey());
+                }}
                 placeholder="MPESA-SHR-001"
               />
             </div>
-            <button type="submit" className="btn btn-sm">
-              Purchase Shares
+            <button type="submit" className="btn btn-sm" disabled={buying}>
+              {buying ? 'Purchasing…' : 'Purchase Shares'}
             </button>
           </form>
 
@@ -332,14 +378,14 @@ export function SharesPanel({
                 required
               />
             </div>
-            <button type="submit" className="btn btn-sm">
-              Calculate Distribution
+            <button type="submit" className="btn btn-sm" disabled={creatingDist}>
+              {creatingDist ? 'Calculating…' : 'Calculate Distribution'}
             </button>
           </form>
         </div>
       )}
 
-      {canManageShares && summary?.configuration?.allowRedemption && (
+      {canManageShares && isAccountActive && summary?.configuration?.allowRedemption && (
         <form className="form-stack subcard" onSubmit={handleRedeem} style={{ marginTop: '1rem' }}>
           <h3 className="card-title">Redeem Shares</h3>
           <div className="form-grid">
@@ -349,7 +395,10 @@ export function SharesPanel({
                 id="sh-red-count"
                 type="text"
                 value={redeemSharesCount}
-                onChange={(e) => setRedeemSharesCount(e.target.value)}
+                onChange={(e) => {
+                  setRedeemSharesCount(e.target.value);
+                  setRedeemIdempotencyKey(createIdempotencyKey());
+                }}
                 placeholder="2"
                 required
               />
@@ -379,8 +428,8 @@ export function SharesPanel({
             </div>
           </div>
           <div>
-            <button type="submit" className="btn btn-secondary btn-sm">
-              Redeem Shares
+            <button type="submit" className="btn btn-secondary btn-sm" disabled={redeeming}>
+              {redeeming ? 'Redeeming…' : 'Redeem Shares'}
             </button>
           </div>
         </form>
@@ -447,13 +496,14 @@ export function SharesPanel({
                     </td>
                     {canApprove && (
                       <td>
-                        {d.status === 'PENDING_APPROVAL' && (
+                        {d.status === 'PENDING_APPROVAL' && isAccountActive && (
                           <button
                             type="button"
                             className="btn btn-sm"
+                            disabled={busyDistId === d.id}
                             onClick={() => void handleApproveDistribution(d.id)}
                           >
-                            Approve &amp; Post
+                            {busyDistId === d.id ? 'Approving…' : 'Approve & Post'}
                           </button>
                         )}
                       </td>
