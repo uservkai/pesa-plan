@@ -75,6 +75,12 @@ enum AccountStatus {
   CLOSED
 }
 
+enum ReconciliationPolicy {
+  INTERNAL_ONLY
+  EXTERNAL_RECONCILIATION_OPTIONAL
+  EXTERNAL_RECONCILIATION_REQUIRED
+}
+
 enum ContributionVisibility {
   TRANSPARENT
   PRIVATE
@@ -393,6 +399,7 @@ model User {
   uploadedFiles              UploadedFile[]
   auditLogs                  AuditLog[]
   notifications              Notification[]
+  reopenedFinancialAccounts  FinancialAccount[]       @relation("AccountReopener")
 
   @@index([status])
   @@index([deletedAt])
@@ -579,12 +586,17 @@ model FinancialAccount {
   createdById            String                 @db.Uuid
   closedById             String?                @db.Uuid
   closedAt               DateTime?              @db.Timestamptz(3)
+  reopenedById           String?                @db.Uuid
+  reopenedAt             DateTime?              @db.Timestamptz(3)
+  lastReopenReason       String?                @db.Text
+  reopenCount            Int                    @default(0)
   createdAt              DateTime               @default(now()) @db.Timestamptz(3)
   updatedAt              DateTime               @updatedAt @db.Timestamptz(3)
 
   group                  Group                   @relation(fields: [groupId], references: [id], onDelete: Restrict)
   createdBy              User                    @relation("AccountCreator", fields: [createdById], references: [id], onDelete: Restrict)
   closedBy               User?                   @relation("AccountCloser", fields: [closedById], references: [id], onDelete: Restrict)
+  reopenedBy             User?                   @relation("AccountReopener", fields: [reopenedById], references: [id], onDelete: Restrict)
   configuration          AccountConfiguration?
   memberships            AccountMembership[]
   financialPeriods       FinancialPeriod[]
@@ -611,6 +623,7 @@ model FinancialAccount {
   uploadedFiles          UploadedFile[]
   auditLogs              AuditLog[]
   notifications          Notification[]
+  idempotencyRecords     IdempotencyRecord[]
 
   @@index([groupId, status])
   @@index([groupId, accountType])
@@ -623,7 +636,8 @@ model AccountConfiguration {
   allowAnonymousContributions Boolean  @default(false)
   requireExpenseApproval      Boolean  @default(true)
   minExpenseApprovers         Int      @default(1)
-  allowSelfApproval           Boolean  @default(false)
+  allowSelfApproval           Boolean              @default(false)
+  reconciliationPolicy        ReconciliationPolicy @default(EXTERNAL_RECONCILIATION_OPTIONAL)
   customRules                 Json?
   createdAt                   DateTime @default(now()) @db.Timestamptz(3)
   updatedAt                   DateTime @updatedAt @db.Timestamptz(3)
@@ -748,6 +762,7 @@ model FinancialTransaction {
 
   @@unique([financialAccountId, idempotencyKey])
   @@index([financialAccountId, status, transactionDate])
+  @@index([financialAccountId, transactionDate, createdAt])
   @@index([financialAccountId, externalReference])
   @@index([recordedById])
 }
@@ -867,8 +882,10 @@ model Contribution {
   contributorUserId  String?            @db.Uuid
   contributorType    ContributorType    @default(MEMBER)
   contributorName    String?            @db.VarChar(200)
-  amount             Decimal            @db.Decimal(19, 4)
-  currency           String             @default("KES") @db.VarChar(8)
+  amount                  Decimal            @db.Decimal(19, 4)
+  allocatedToPledgeAmount Decimal            @default(0) @db.Decimal(19, 4)
+  unallocatedAmount       Decimal            @default(0) @db.Decimal(19, 4)
+  currency                String             @default("KES") @db.VarChar(8)
   paymentMethod      PaymentMethod
   paymentReference   String?            @db.VarChar(160)
   transactionDate    DateTime           @db.Timestamptz(3)
@@ -1416,4 +1433,20 @@ model SystemSetting {
   value       Json
   description String?  @db.Text
   updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+}
+
+model IdempotencyRecord {
+  id                 String   @id @default(uuid()) @db.Uuid
+  financialAccountId String   @db.Uuid
+  scope              String   @db.VarChar(80)
+  idempotencyKey     String   @db.VarChar(128)
+  requestHash        String   @db.VarChar(64)
+  statusCode         Int      @default(200)
+  responseBody       Json
+  createdAt          DateTime @default(now()) @db.Timestamptz(3)
+
+  financialAccount FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Cascade)
+
+  @@unique([financialAccountId, scope, idempotencyKey])
+  @@index([createdAt])
 }
