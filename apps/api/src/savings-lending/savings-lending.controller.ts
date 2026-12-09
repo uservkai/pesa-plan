@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Param,
@@ -105,9 +106,12 @@ export class SavingsLendingController {
 
   @Get('loans/configuration')
   @RequirePermissions('VIEW_ACCOUNT')
-  @ApiOperation({ summary: 'Get loan interest and repayment allocation configuration' })
-  async getLoanConfig(@Param('accountId', ParseUUIDPipe) accountId: string) {
-    return this.savingsLendingService.getLoanConfiguration(accountId);
+  @ApiOperation({ summary: 'Get loan interest, eligibility, and funding pool configuration' })
+  async getLoanConfig(
+    @Param('accountId', ParseUUIDPipe) accountId: string,
+    @Req() req: AccountScopedRequest,
+  ) {
+    return this.savingsLendingService.getLoanConfiguration(accountId, req.accountContext);
   }
 
   @Put('loans/configuration')
@@ -176,6 +180,24 @@ export class SavingsLendingController {
       user.id,
       req.accountContext!,
       dto,
+    );
+  }
+
+  @Post('loans/applications/:applicationId/withdraw')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions('VIEW_ACCOUNT')
+  @ApiOperation({ summary: 'Withdraw own pending loan application' })
+  async withdrawApplication(
+    @Param('accountId', ParseUUIDPipe) accountId: string,
+    @Param('applicationId', ParseUUIDPipe) applicationId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: AccountScopedRequest,
+  ) {
+    return this.savingsLendingService.withdrawLoanApplication(
+      accountId,
+      applicationId,
+      user.id,
+      req.accountContext!,
     );
   }
 
@@ -248,5 +270,45 @@ export class SavingsLendingController {
       req.accountContext!,
       dto,
     );
+  }
+
+  @Get('loans/export/csv')
+  @RequirePermissions('EXPORT_REPORTS')
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  @ApiOperation({ summary: 'Export loan portfolio and funding pool linkage as CSV' })
+  async exportLoansCsv(
+    @Param('accountId', ParseUUIDPipe) accountId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: AccountScopedRequest,
+  ): Promise<string> {
+    const loans = await this.savingsLendingService.listLoans(accountId, user.id, req.accountContext!);
+    const headers = [
+      'Loan ID',
+      'Borrower',
+      'Funding Account ID',
+      'Principal',
+      'Outstanding Principal',
+      'Outstanding Interest',
+      'Outstanding Penalties',
+      'Status',
+      'Disbursed At',
+    ];
+    const escape = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const rows = loans.map((l) =>
+      [
+        l.id,
+        l.borrower?.fullName ?? l.borrowerUserId,
+        l.fundingAccountId ?? 'Standalone',
+        l.principalAmount.toString(),
+        l.outstandingPrincipal.toString(),
+        l.outstandingInterest.toString(),
+        (l.outstandingPenalties ?? 0).toString(),
+        l.status,
+        l.disbursedAt ? l.disbursedAt.toISOString() : 'Pending Disbursement',
+      ]
+        .map(escape)
+        .join(','),
+    );
+    return [headers.map(escape).join(','), ...rows].join('\n');
   }
 }

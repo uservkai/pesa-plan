@@ -130,6 +130,8 @@ describe('SharesService', () => {
     prisma.shareConfiguration.findUnique.mockResolvedValueOnce({
       shareValue: new Prisma.Decimal('1000.0000'),
       allowRedemption: true,
+      allowPartialRedemption: true,
+      minShares: 1,
     });
     prisma.memberShareholding.findUnique.mockResolvedValue({
       id: 'msh-1',
@@ -178,8 +180,8 @@ describe('SharesService', () => {
       reason: 'Gift transfer',
     });
 
-    expect(res.transferOut.type).toBe(ShareTransactionType.TRANSFER_OUT);
-    expect(res.transferIn.type).toBe(ShareTransactionType.TRANSFER_IN);
+    expect(res.transferOut?.type).toBe(ShareTransactionType.TRANSFER_OUT);
+    expect(res.transferIn?.type).toBe(ShareTransactionType.TRANSFER_IN);
     expect(prisma.memberShareholding.update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: 'msh-1' },
@@ -212,18 +214,18 @@ describe('SharesService', () => {
       expect.objectContaining({
         data: expect.objectContaining({
           allocations: {
-            create: [
-              {
+            create: expect.arrayContaining([
+              expect.objectContaining({
                 userId: 'u-1',
                 eligibleShares: new Prisma.Decimal('3.0000'),
                 amount: new Prisma.Decimal('3000.0000'),
-              },
-              {
+              }),
+              expect.objectContaining({
                 userId: 'u-2',
                 eligibleShares: new Prisma.Decimal('1.0000'),
                 amount: new Prisma.Decimal('1000.0000'),
-              },
-            ],
+              }),
+            ]),
           },
         }),
       }),

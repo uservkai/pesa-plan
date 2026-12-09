@@ -47,11 +47,16 @@ export const DEFAULT_LEDGER_ACCOUNTS: ReadonlyArray<{
   { code: '1000', name: 'Cash & Bank', category: LedgerAccountCategory.ASSET, normalBalance: NormalBalance.DEBIT },
   { code: '1100', name: 'M-Pesa / Mobile Money', category: LedgerAccountCategory.ASSET, normalBalance: NormalBalance.DEBIT },
   { code: '1200', name: 'Loans & Advances Receivable', category: LedgerAccountCategory.ASSET, normalBalance: NormalBalance.DEBIT },
+  { code: '1210', name: 'Pool Loans Receivable (Inter-Account)', category: LedgerAccountCategory.ASSET, normalBalance: NormalBalance.DEBIT },
   { code: '2000', name: 'Member Savings & Deposits', category: LedgerAccountCategory.LIABILITY, normalBalance: NormalBalance.CREDIT },
   { code: '2100', name: 'Accounts Payable', category: LedgerAccountCategory.LIABILITY, normalBalance: NormalBalance.CREDIT },
+  { code: '2200', name: 'Unapplied Member Prepayment Credits', category: LedgerAccountCategory.LIABILITY, normalBalance: NormalBalance.CREDIT },
+  { code: '2210', name: 'Due to Funding Pool (Inter-Account)', category: LedgerAccountCategory.LIABILITY, normalBalance: NormalBalance.CREDIT },
   { code: '3000', name: 'Member Share Capital', category: LedgerAccountCategory.EQUITY, normalBalance: NormalBalance.CREDIT },
+  { code: '3100', name: 'Member Periodic Investment Capital', category: LedgerAccountCategory.EQUITY, normalBalance: NormalBalance.CREDIT },
   { code: '4000', name: 'Contributions & Income', category: LedgerAccountCategory.INCOME, normalBalance: NormalBalance.CREDIT },
   { code: '4100', name: 'Interest Income', category: LedgerAccountCategory.INCOME, normalBalance: NormalBalance.CREDIT },
+  { code: '4200', name: 'Penalty Income Collected', category: LedgerAccountCategory.INCOME, normalBalance: NormalBalance.CREDIT },
   { code: '5000', name: 'Operating Expenses', category: LedgerAccountCategory.EXPENSE, normalBalance: NormalBalance.DEBIT },
   { code: '5100', name: 'Distributions & Welfare Payouts', category: LedgerAccountCategory.EXPENSE, normalBalance: NormalBalance.DEBIT },
 ];
@@ -1254,11 +1259,34 @@ export class LedgerService {
     }
 
     const codes = Array.from(new Set(lines.map((l) => l.ledgerCode)));
-    const ledgerAccounts = await tx.ledgerAccount.findMany({
+    let ledgerAccounts = await tx.ledgerAccount.findMany({
       where: { financialAccountId, code: { in: codes } },
       select: { id: true, code: true },
     });
-    const codeToId = new Map(ledgerAccounts.map((a) => [a.code, a.id]));
+    let codeToId = new Map(ledgerAccounts.map((a) => [a.code, a.id]));
+    const missingDefaultCodes = codes.filter(
+      (c) => !codeToId.has(c) && DEFAULT_LEDGER_ACCOUNTS.some((d) => d.code === c),
+    );
+    if (missingDefaultCodes.length > 0 && tx.ledgerAccount.createMany) {
+      await tx.ledgerAccount.createMany({
+        data: DEFAULT_LEDGER_ACCOUNTS.filter((d) => missingDefaultCodes.includes(d.code)).map(
+          (acct) => ({
+            financialAccountId,
+            code: acct.code,
+            name: acct.name,
+            category: acct.category,
+            normalBalance: acct.normalBalance,
+            isSystem: true,
+          }),
+        ),
+        skipDuplicates: true,
+      });
+      ledgerAccounts = await tx.ledgerAccount.findMany({
+        where: { financialAccountId, code: { in: codes } },
+        select: { id: true, code: true },
+      });
+      codeToId = new Map(ledgerAccounts.map((a) => [a.code, a.id]));
+    }
     for (const code of codes) {
       if (!codeToId.has(code)) {
         throw new BadRequestException(`Ledger account code "${code}" is missing on this account.`);

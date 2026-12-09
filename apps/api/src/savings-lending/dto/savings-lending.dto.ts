@@ -5,6 +5,7 @@ import {
   RepaymentAllocationMethod,
 } from '@prisma/client';
 import {
+  IsArray,
   IsBoolean,
   IsDateString,
   IsEnum,
@@ -70,6 +71,11 @@ export class RecordSavingsDto {
 }
 
 export class UpsertLoanConfigurationDto {
+  @ApiPropertyOptional({ format: 'uuid', description: 'Eligible same-group SHARE_SAVINGS account funding this loan account' })
+  @IsOptional()
+  @IsUUID()
+  fundingAccountId?: string | null;
+
   @ApiProperty({ example: '2.5', description: 'Monthly interest rate percentage (e.g. 2.5 for 2.5%)' })
   @IsString()
   @Matches(DECIMAL_REGEX, { message: 'monthlyInterestRate must be a non-negative decimal.' })
@@ -96,6 +102,64 @@ export class UpsertLoanConfigurationDto {
   @Min(0)
   @Max(4)
   roundingDecimals?: number;
+
+  @ApiPropertyOptional({ default: 0 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  minMembershipDays?: number;
+
+  @ApiPropertyOptional({ default: 0 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  minSharesRequired?: number;
+
+  @ApiPropertyOptional({ example: '0.00' })
+  @IsOptional()
+  @IsString()
+  @Matches(DECIMAL_REGEX, { message: 'minContributionAmount must be a non-negative decimal.' })
+  minContributionAmount?: string;
+
+  @ApiPropertyOptional({ example: '50000.00' })
+  @IsOptional()
+  @IsString()
+  @Matches(DECIMAL_REGEX, { message: 'maxLoanAmount must be a positive decimal.' })
+  maxLoanAmount?: string | null;
+
+  @ApiPropertyOptional({ example: '3.00' })
+  @IsOptional()
+  @IsString()
+  @Matches(DECIMAL_REGEX, { message: 'maxLoanToShareRatio must be a positive decimal.' })
+  maxLoanToShareRatio?: string | null;
+
+  @ApiPropertyOptional({ default: 24 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(120)
+  maxRepaymentMonths?: number;
+
+  @ApiPropertyOptional({ default: false })
+  @IsOptional()
+  @IsBoolean()
+  requireGuarantors?: boolean;
+
+  @ApiPropertyOptional({ default: 0 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  minGuarantors?: number;
+
+  @ApiPropertyOptional({ default: true })
+  @IsOptional()
+  @IsBoolean()
+  blockIfArrears?: boolean;
+
+  @ApiPropertyOptional({ default: false })
+  @IsOptional()
+  @IsBoolean()
+  blockIfExistingLoan?: boolean;
 }
 
 export class CreateLoanApplicationDto {
@@ -114,14 +178,26 @@ export class CreateLoanApplicationDto {
   @ApiProperty({ example: 6 })
   @IsInt()
   @Min(1)
-  @Max(60)
+  @Max(120)
   repaymentMonths!: number;
+
+  @ApiPropertyOptional({ example: 'Business cashflow statement attached' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  supportingInfo?: string;
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  guarantorUserIds?: string[];
 }
 
 export class ReviewLoanApplicationDto {
-  @ApiProperty({ enum: ['APPROVED', 'REJECTED'] })
-  @IsIn(['APPROVED', 'REJECTED'])
-  decision!: 'APPROVED' | 'REJECTED';
+  @ApiProperty({ enum: ['APPROVED', 'REJECTED', 'MORE_INFO_REQUIRED'] })
+  @IsIn(['APPROVED', 'REJECTED', 'MORE_INFO_REQUIRED'])
+  decision!: 'APPROVED' | 'REJECTED' | 'MORE_INFO_REQUIRED';
 
   @ApiPropertyOptional({ example: 'Approved based on active savings history.' })
   @IsOptional()

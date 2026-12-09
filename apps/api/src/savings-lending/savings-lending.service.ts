@@ -424,10 +424,40 @@ export class SavingsLendingService {
   // LENDING CONFIGURATION & APPLICATIONS
   // ==========================================================================
 
-  async getLoanConfiguration(accountId: string) {
-    return this.prisma.loanConfiguration.findUnique({
+  async getLoanConfiguration(accountId: string, context?: ActiveAccountContext) {
+    const config = await this.prisma.loanConfiguration.findUnique({
       where: { financialAccountId: accountId },
+      include: {
+        fundingAccount: {
+          select: { id: true, name: true, accountType: true, status: true, currency: true },
+        },
+      },
     });
+    if (!context) {
+      return config;
+    }
+
+    const eligibleFundingAccounts = this.prisma.financialAccount
+      ? await this.prisma.financialAccount.findMany({
+          where: {
+            groupId: context.groupId,
+            accountType: AccountType.SHARE_SAVINGS,
+            status: AccountStatus.ACTIVE,
+          },
+          select: { id: true, name: true, currency: true, status: true },
+          orderBy: { name: 'asc' },
+        })
+      : [];
+
+    const poolPosition = config?.fundingAccountId
+      ? await this.computePoolAvailabilityInTx(this.prisma, config.fundingAccountId)
+      : null;
+
+    return {
+      configuration: config,
+      eligibleFundingAccounts,
+      poolPosition,
+    };
   }
 
   async upsertLoanConfiguration(
@@ -447,24 +477,99 @@ export class SavingsLendingService {
       throw new BadRequestException('monthlyInterestRate must be non-negative.');
     }
 
+    if (dto.fundingAccountId) {
+      const fundingAcct = await this.prisma.financialAccount.findFirst({
+        where: { id: dto.fundingAccountId },
+      });
+      if (!fundingAcct) {
+        throw new NotFoundException('Selected funding Share-Based Savings account not found.');
+      }
+      if (fundingAcct.groupId !== context.groupId) {
+        throw new ForbiddenException(
+          'Loan funding source must belong to the same group as the Savings & Loans account.',
+        );
+      }
+      if (fundingAcct.accountType !== AccountType.SHARE_SAVINGS) {
+        throw new BadRequestException(
+          'Loan funding source must be a SHARE_SAVINGS account.',
+        );
+      }
+      if (fundingAcct.status !== AccountStatus.ACTIVE) {
+        throw new BadRequestException('Selected Share-Based Savings funding account must be ACTIVE.');
+      }
+    }
+
+    const updatePayload: Prisma.LoanConfigurationUncheckedUpdateInput = {
+      monthlyInterestRate: new Prisma.Decimal(rate.toFixed(4)),
+      interestMethod: dto.interestMethod ?? InterestMethod.DECLINING_PRINCIPAL_SIMPLE,
+      repaymentAllocation: dto.repaymentAllocation ?? RepaymentAllocationMethod.INTEREST_FIRST,
+      allowPartialRepayment: dto.allowPartialRepayment ?? true,
+      roundingDecimals: dto.roundingDecimals ?? 2,
+      ...(dto.fundingAccountId !== undefined ? { fundingAccountId: dto.fundingAccountId } : {}),
+      ...(dto.minMembershipDays !== undefined ? { minMembershipDays: dto.minMembershipDays } : {}),
+      ...(dto.minSharesRequired !== undefined ? { minSharesRequired: dto.minSharesRequired } : {}),
+      ...(dto.minContributionAmount !== undefined
+        ? { minContributionAmount: new Prisma.Decimal(toDecimal(dto.minContributionAmount).toFixed(4)) }
+        : {}),
+      ...(dto.maxLoanAmount !== undefined
+        ? {
+            maxLoanAmount:
+              dto.maxLoanAmount !== null
+                ? new Prisma.Decimal(toDecimal(dto.maxLoanAmount).toFixed(4))
+                : null,
+          }
+        : {}),
+      ...(dto.maxLoanToShareRatio !== undefined
+        ? {
+            maxLoanToShareRatio:
+              dto.maxLoanToShareRatio !== null
+                ? new Prisma.Decimal(toDecimal(dto.maxLoanToShareRatio).toFixed(2))
+                : null,
+          }
+        : {}),
+      ...(dto.maxRepaymentMonths !== undefined ? { maxRepaymentMonths: dto.maxRepaymentMonths } : {}),
+      ...(dto.requireGuarantors !== undefined ? { requireGuarantors: dto.requireGuarantors } : {}),
+      ...(dto.minGuarantors !== undefined ? { minGuarantors: dto.minGuarantors } : {}),
+      ...(dto.blockIfArrears !== undefined ? { blockIfArrears: dto.blockIfArrears } : {}),
+      ...(dto.blockIfExistingLoan !== undefined ? { blockIfExistingLoan: dto.blockIfExistingLoan } : {}),
+    };
+
     return this.prisma.$transaction(
       async (tx) => {
         const config = await tx.loanConfiguration.upsert({
           where: { financialAccountId: accountId },
-          update: {
-            monthlyInterestRate: new Prisma.Decimal(rate.toFixed(4)),
-            interestMethod: dto.interestMethod ?? InterestMethod.DECLINING_PRINCIPAL_SIMPLE,
-            repaymentAllocation: dto.repaymentAllocation ?? RepaymentAllocationMethod.INTEREST_FIRST,
-            allowPartialRepayment: dto.allowPartialRepayment ?? true,
-            roundingDecimals: dto.roundingDecimals ?? 2,
-          },
+          update: updatePayload,
           create: {
             financialAccountId: accountId,
+            fundingAccountId: dto.fundingAccountId ?? null,
             monthlyInterestRate: new Prisma.Decimal(rate.toFixed(4)),
             interestMethod: dto.interestMethod ?? InterestMethod.DECLINING_PRINCIPAL_SIMPLE,
             repaymentAllocation: dto.repaymentAllocation ?? RepaymentAllocationMethod.INTEREST_FIRST,
             allowPartialRepayment: dto.allowPartialRepayment ?? true,
             roundingDecimals: dto.roundingDecimals ?? 2,
+            minMembershipDays: dto.minMembershipDays ?? 0,
+            minSharesRequired: dto.minSharesRequired ?? 0,
+            minContributionAmount: new Prisma.Decimal(
+              toDecimal(dto.minContributionAmount ?? '0').toFixed(4),
+            ),
+            maxLoanAmount:
+              dto.maxLoanAmount !== undefined && dto.maxLoanAmount !== null
+                ? new Prisma.Decimal(toDecimal(dto.maxLoanAmount).toFixed(4))
+                : null,
+            maxLoanToShareRatio:
+              dto.maxLoanToShareRatio !== undefined && dto.maxLoanToShareRatio !== null
+                ? new Prisma.Decimal(toDecimal(dto.maxLoanToShareRatio).toFixed(2))
+                : null,
+            maxRepaymentMonths: dto.maxRepaymentMonths ?? 24,
+            requireGuarantors: dto.requireGuarantors ?? false,
+            minGuarantors: dto.minGuarantors ?? 0,
+            blockIfArrears: dto.blockIfArrears ?? true,
+            blockIfExistingLoan: dto.blockIfExistingLoan ?? false,
+          },
+          include: {
+            fundingAccount: {
+              select: { id: true, name: true, accountType: true, status: true, currency: true },
+            },
           },
         });
 
@@ -477,6 +582,7 @@ export class SavingsLendingService {
             resourceType: 'LoanConfiguration',
             resourceId: config.id,
             newValues: {
+              fundingAccountId: config.fundingAccountId,
               monthlyInterestRate: rate.toFixed(4),
               interestMethod: config.interestMethod,
               repaymentAllocation: config.repaymentAllocation,
@@ -534,6 +640,91 @@ export class SavingsLendingService {
     }
 
     const principal = this.parsePositiveDecimal(dto.requestedAmount, 'requestedAmount');
+    if (config.maxRepaymentMonths && dto.repaymentMonths > config.maxRepaymentMonths) {
+      throw new BadRequestException(
+        `Repayment period (${dto.repaymentMonths} months) exceeds maximum allowed (${config.maxRepaymentMonths} months).`,
+      );
+    }
+    if (config.maxLoanAmount && principal.greaterThan(toDecimal(config.maxLoanAmount.toString()))) {
+      throw new BadRequestException(
+        `Requested amount exceeds maximum loan limit of ${context.currency} ${formatMoneyString(toDecimal(config.maxLoanAmount.toString()))}.`,
+      );
+    }
+    if (config.requireGuarantors && (dto.guarantorUserIds?.length ?? 0) < (config.minGuarantors ?? 1)) {
+      throw new BadRequestException(
+        `At least ${config.minGuarantors ?? 1} guarantor(s) are required.`,
+      );
+    }
+
+    const eligibilityIssues: string[] = [];
+    if (config.fundingAccountId && this.prisma.memberShareholding) {
+      const holding = await this.prisma.memberShareholding.findUnique({
+        where: {
+          financialAccountId_userId: {
+            financialAccountId: config.fundingAccountId,
+            userId: actorUserId,
+          },
+        },
+      });
+      const sharesHeld = holding ? toDecimal(holding.totalShares.toString()) : new Decimal(0);
+      const shareValueHeld = holding ? toDecimal(holding.totalValue.toString()) : new Decimal(0);
+      const capitalHeld = holding
+        ? toDecimal((holding.capitalContributed ?? 0).toString())
+        : new Decimal(0);
+
+      if (config.minSharesRequired && sharesHeld.lessThan(config.minSharesRequired)) {
+        eligibilityIssues.push(
+          `Minimum shareholding of ${config.minSharesRequired} shares required (current: ${sharesHeld.toFixed(2)}).`,
+        );
+      }
+      if (
+        config.minContributionAmount &&
+        capitalHeld.lessThan(toDecimal(config.minContributionAmount.toString()))
+      ) {
+        eligibilityIssues.push(
+          `Minimum capital contribution of ${context.currency} ${formatMoneyString(toDecimal(config.minContributionAmount.toString()))} required.`,
+        );
+      }
+      if (config.maxLoanToShareRatio) {
+        const ratio = toDecimal(config.maxLoanToShareRatio.toString());
+        const cap = shareValueHeld.plus(capitalHeld).times(ratio);
+        if (principal.greaterThan(cap)) {
+          eligibilityIssues.push(
+            `Requested amount exceeds ${ratio.toString()}x member share & contribution limit (${context.currency} ${formatMoneyString(cap)}).`,
+          );
+        }
+      }
+      if (config.blockIfArrears && this.prisma.contributionObligation) {
+        const overdueCount = await this.prisma.contributionObligation.count({
+          where: {
+            financialAccountId: config.fundingAccountId,
+            userId: actorUserId,
+            status: 'OVERDUE',
+          },
+        });
+        if (overdueCount > 0) {
+          eligibilityIssues.push(`Member has ${overdueCount} overdue contribution obligation(s).`);
+        }
+      }
+    }
+
+    if (config.blockIfExistingLoan && this.prisma.loan) {
+      const activeLoans = await this.prisma.loan.count({
+        where: {
+          financialAccountId: accountId,
+          borrowerUserId: actorUserId,
+          status: { in: [LoanStatus.ACTIVE, LoanStatus.OVERDUE, LoanStatus.DEFAULTED] },
+        },
+      });
+      if (activeLoans > 0) {
+        eligibilityIssues.push('Existing active loan must be cleared before applying for a new loan.');
+      }
+    }
+
+    if (eligibilityIssues.length > 0) {
+      throw new BadRequestException(eligibilityIssues.join(' '));
+    }
+
     const rate = toDecimal(config.monthlyInterestRate.toString());
     const schedule = this.buildSchedulePreview(
       principal,
@@ -553,6 +744,15 @@ export class SavingsLendingService {
             requestedAmount: new Prisma.Decimal(principal.toFixed(4)),
             purpose: dto.purpose.trim(),
             repaymentMonths: dto.repaymentMonths,
+            supportingInfo: dto.supportingInfo?.trim() || null,
+            guarantorUserIds: dto.guarantorUserIds
+              ? (dto.guarantorUserIds as unknown as Prisma.InputJsonValue)
+              : undefined,
+            eligibilitySnapshot: {
+              fundingAccountId: config.fundingAccountId ?? null,
+              evaluatedAt: new Date().toISOString(),
+              passed: true,
+            } as Prisma.InputJsonValue,
             proposedSchedule: schedule as unknown as Prisma.InputJsonValue,
             status: LoanApplicationStatus.PENDING,
           },
@@ -572,15 +772,75 @@ export class SavingsLendingService {
             newValues: {
               requestedAmount: formatMoneyString(principal),
               repaymentMonths: dto.repaymentMonths,
+              fundingAccountId: config.fundingAccountId ?? null,
             },
           },
           tx,
         );
 
+        if (this.notificationsService) {
+          await this.notificationsService.notifyAccountMembers(
+            accountId,
+            {
+              groupId: context.groupId,
+              excludeUserId: actorUserId,
+              requiredPermission: 'MANAGE_LOANS',
+              type: 'LOAN_APPLICATION_SUBMITTED',
+              title: 'New Loan Request Submitted',
+              message: `A member requested a loan of ${context.currency} ${formatMoneyString(principal)} for ${dto.repaymentMonths} months.`,
+              metadata: { applicationId: app.id, applicantUserId: actorUserId },
+            },
+            tx,
+          );
+        }
+
         return app;
       },
       { maxWait: 10000, timeout: 20000 },
     );
+  }
+
+  async withdrawLoanApplication(
+    accountId: string,
+    applicationId: string,
+    actorUserId: string,
+    context: ActiveAccountContext,
+  ) {
+    this.ensureAccountActive(context);
+    const app = await this.prisma.loanApplication.findFirst({
+      where: { id: applicationId, financialAccountId: accountId },
+    });
+    if (!app) {
+      throw new NotFoundException('Loan application not found.');
+    }
+    if (app.applicantUserId !== actorUserId) {
+      throw new ForbiddenException('You can only withdraw your own loan application.');
+    }
+    if (
+      app.status !== LoanApplicationStatus.PENDING &&
+      app.status !== LoanApplicationStatus.MORE_INFO_REQUIRED
+    ) {
+      throw new BadRequestException(`Cannot withdraw application in status ${app.status}.`);
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.loanApplication.update({
+        where: { id: app.id },
+        data: { status: LoanApplicationStatus.WITHDRAWN },
+      });
+      await this.auditService.log(
+        {
+          actorUserId,
+          groupId: context.groupId,
+          financialAccountId: accountId,
+          action: 'LOAN_APPLICATION_WITHDRAWN',
+          resourceType: 'LoanApplication',
+          resourceId: app.id,
+        },
+        tx,
+      );
+      return updated;
+    });
   }
 
   async reviewLoanApplication(
@@ -608,7 +868,10 @@ export class SavingsLendingService {
         if (!app) {
           throw new NotFoundException('Loan application not found.');
         }
-        if (app.status !== LoanApplicationStatus.PENDING) {
+        if (
+          app.status !== LoanApplicationStatus.PENDING &&
+          app.status !== LoanApplicationStatus.MORE_INFO_REQUIRED
+        ) {
           throw new BadRequestException(
             `Loan application has already been reviewed (status: ${app.status}).`,
           );
@@ -620,13 +883,32 @@ export class SavingsLendingService {
           throw new BadRequestException('Loan configuration is missing for this account.');
         }
 
+        if (dto.decision === 'APPROVED' && loanConfig?.fundingAccountId) {
+          const pool = await this.computePoolAvailabilityInTx(tx, loanConfig.fundingAccountId);
+          const reqAmt = toDecimal(app.requestedAmount.toString());
+          if (pool.maxIndividualLoan && reqAmt.greaterThan(toDecimal(pool.maxIndividualLoan))) {
+            throw new BadRequestException(
+              `Requested amount exceeds pool maximum individual loan limit (${context.currency} ${pool.maxIndividualLoan}).`,
+            );
+          }
+          if (reqAmt.greaterThan(toDecimal(pool.availableForNewLoans))) {
+            throw new BadRequestException(
+              `Insufficient available funds in linked Share-Based Savings pool (${context.currency} ${pool.availableForNewLoans} available).`,
+            );
+          }
+        }
+
+        const nextStatus =
+          dto.decision === 'APPROVED'
+            ? LoanApplicationStatus.APPROVED
+            : dto.decision === 'MORE_INFO_REQUIRED'
+              ? LoanApplicationStatus.MORE_INFO_REQUIRED
+              : LoanApplicationStatus.REJECTED;
+
         const updatedApp = await tx.loanApplication.update({
           where: { id: app.id },
           data: {
-            status:
-              dto.decision === 'APPROVED'
-                ? LoanApplicationStatus.APPROVED
-                : LoanApplicationStatus.REJECTED,
+            status: nextStatus,
             reviewedById: actorUserId,
             reviewedAt: new Date(),
             reviewNotes: dto.reviewNotes?.trim() || null,
@@ -638,6 +920,7 @@ export class SavingsLendingService {
           createdLoan = await tx.loan.create({
             data: {
               financialAccountId: accountId,
+              fundingAccountId: loanConfig.fundingAccountId ?? null,
               applicationId: app.id,
               borrowerUserId: app.applicantUserId,
               principalAmount: app.requestedAmount,
@@ -765,33 +1048,108 @@ export class SavingsLendingService {
         );
         const finalDueDate = new Date(schedule[schedule.length - 1].dueDate);
 
-        const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
-          financialAccountId: accountId,
-          groupId: context.groupId,
-          currency: context.currency,
-          actorUserId,
-          category: TransactionCategory.LOAN_DISBURSEMENT,
-          amount: principal,
-          description: `Loan disbursement: ${loan.application.purpose}`,
-          transactionDate: disbursedAt,
-          paymentMethod: dto.paymentMethod,
-          externalReference: dto.paymentReference,
-          idempotencyKey: dto.idempotencyKey,
-          lines: [
-            {
-              ledgerCode: '1200',
-              debitAmount: principal,
-              creditAmount: new Decimal(0),
-              memo: 'Loan principal receivable',
-            },
-            {
-              ledgerCode: assetCode,
-              debitAmount: new Decimal(0),
-              creditAmount: principal,
-              memo: `Loan disbursement (${dto.paymentMethod})`,
-            },
-          ],
-        });
+        let poolDisbursementTxId: string | null = null;
+        let ledgerTx;
+
+        if (loan.fundingAccountId) {
+          // Lock funding pool as well (deterministic ordering prevents deadlocks)
+          if (loan.fundingAccountId !== accountId) {
+            await this.ledgerService.acquireAccountLock(tx, loan.fundingAccountId);
+          }
+          const pool = await this.computePoolAvailabilityInTx(tx, loan.fundingAccountId, loan.id);
+          if (principal.greaterThan(toDecimal(pool.cashAvailable).minus(toDecimal(pool.requiredReserves)))) {
+            throw new BadRequestException(
+              `Insufficient available cash in Share-Based Savings pool (${context.currency} ${pool.availableForNewLoans} available after reserves).`,
+            );
+          }
+
+          // Post cash outflow & loan receivable on the Share-Based Savings funding pool
+          const poolTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
+            financialAccountId: loan.fundingAccountId,
+            groupId: context.groupId,
+            currency: context.currency,
+            actorUserId,
+            category: TransactionCategory.LOAN_DISBURSEMENT,
+            amount: principal,
+            description: `Pool loan disbursement (${loan.application.purpose})`,
+            transactionDate: disbursedAt,
+            paymentMethod: dto.paymentMethod,
+            externalReference: dto.paymentReference,
+            idempotencyKey: dto.idempotencyKey ? `pool:${dto.idempotencyKey}` : undefined,
+            lines: [
+              {
+                ledgerCode: '1210',
+                debitAmount: principal,
+                creditAmount: new Decimal(0),
+                memo: 'Pool loan principal receivable',
+              },
+              {
+                ledgerCode: assetCode,
+                debitAmount: new Decimal(0),
+                creditAmount: principal,
+                memo: `Pool loan disbursement (${dto.paymentMethod})`,
+              },
+            ],
+          });
+          poolDisbursementTxId = poolTx.id;
+
+          // Post non-cash inter-account receivable/payable on Savings & Loans (avoids duplicate cash movement)
+          ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
+            financialAccountId: accountId,
+            groupId: context.groupId,
+            currency: context.currency,
+            actorUserId,
+            category: TransactionCategory.LOAN_DISBURSEMENT,
+            amount: principal,
+            description: `Loan disbursement funded by Share-Based Savings pool: ${loan.application.purpose}`,
+            transactionDate: disbursedAt,
+            paymentMethod: dto.paymentMethod,
+            externalReference: dto.paymentReference,
+            idempotencyKey: dto.idempotencyKey,
+            lines: [
+              {
+                ledgerCode: '1200',
+                debitAmount: principal,
+                creditAmount: new Decimal(0),
+                memo: 'Loan principal receivable',
+              },
+              {
+                ledgerCode: '2210',
+                debitAmount: new Decimal(0),
+                creditAmount: principal,
+                memo: `Funded by Share-Based Savings pool (${loan.fundingAccountId})`,
+              },
+            ],
+          });
+        } else {
+          ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
+            financialAccountId: accountId,
+            groupId: context.groupId,
+            currency: context.currency,
+            actorUserId,
+            category: TransactionCategory.LOAN_DISBURSEMENT,
+            amount: principal,
+            description: `Loan disbursement: ${loan.application.purpose}`,
+            transactionDate: disbursedAt,
+            paymentMethod: dto.paymentMethod,
+            externalReference: dto.paymentReference,
+            idempotencyKey: dto.idempotencyKey,
+            lines: [
+              {
+                ledgerCode: '1200',
+                debitAmount: principal,
+                creditAmount: new Decimal(0),
+                memo: 'Loan principal receivable',
+              },
+              {
+                ledgerCode: assetCode,
+                debitAmount: new Decimal(0),
+                creditAmount: principal,
+                memo: `Loan disbursement (${dto.paymentMethod})`,
+              },
+            ],
+          });
+        }
 
         await tx.loanSchedule.createMany({
           data: schedule.map((item) => ({
@@ -808,6 +1166,7 @@ export class SavingsLendingService {
           where: { id: loan.id },
           data: {
             disbursementTransactionId: ledgerTx.id,
+            ...(poolDisbursementTxId ? { poolDisbursementTxId } : {}),
             disbursedAt,
             dueDate: finalDueDate,
           },
@@ -919,10 +1278,12 @@ export class SavingsLendingService {
               memo: 'Accrued loan interest receivable',
             },
             {
-              ledgerCode: '4100',
+              ledgerCode: loan.fundingAccountId ? '2210' : '4100',
               debitAmount: new Decimal(0),
               creditAmount: interestAmount,
-              memo: 'Loan interest income',
+              memo: loan.fundingAccountId
+                ? `Accrued interest payable to Share-Based Savings pool (${loan.fundingAccountId})`
+                : 'Loan interest income',
             },
           ],
         });
@@ -1031,7 +1392,10 @@ export class SavingsLendingService {
 
         const outstandingInterest = toDecimal(loan.outstandingInterest.toString());
         const outstandingPrincipal = toDecimal(loan.outstandingPrincipal.toString());
-        const totalOutstanding = outstandingInterest.plus(outstandingPrincipal);
+        const outstandingPenalties = toDecimal((loan.outstandingPenalties ?? 0).toString());
+        const totalOutstanding = outstandingInterest
+          .plus(outstandingPrincipal)
+          .plus(outstandingPenalties);
 
         if (config && !config.allowPartialRepayment && amount.lessThan(totalOutstanding)) {
           throw new BadRequestException('Partial repayments are disabled on this loan account.');
@@ -1042,63 +1406,162 @@ export class SavingsLendingService {
           );
         }
 
+        let remainingRepay = amount;
+        const allocatedToPenalties = Decimal.min(remainingRepay, outstandingPenalties);
+        remainingRepay = remainingRepay.minus(allocatedToPenalties);
+
         let allocatedToInterest = new Decimal(0);
         let allocatedToPrincipal = new Decimal(0);
 
         if (loan.repaymentAllocation === RepaymentAllocationMethod.INTEREST_FIRST) {
-          allocatedToInterest = Decimal.min(amount, outstandingInterest);
+          allocatedToInterest = Decimal.min(remainingRepay, outstandingInterest);
           allocatedToPrincipal = Decimal.min(
-            amount.minus(allocatedToInterest),
+            remainingRepay.minus(allocatedToInterest),
             outstandingPrincipal,
           );
         } else {
-          allocatedToPrincipal = Decimal.min(amount, outstandingPrincipal);
+          allocatedToPrincipal = Decimal.min(remainingRepay, outstandingPrincipal);
           allocatedToInterest = Decimal.min(
-            amount.minus(allocatedToPrincipal),
+            remainingRepay.minus(allocatedToPrincipal),
             outstandingInterest,
           );
         }
 
+        const nextPenalties = outstandingPenalties.minus(allocatedToPenalties);
         const nextInterest = outstandingInterest.minus(allocatedToInterest);
         const nextPrincipal = outstandingPrincipal.minus(allocatedToPrincipal);
         const nextStatus =
-          nextInterest.equals(0) && nextPrincipal.equals(0) ? LoanStatus.PAID_OFF : loan.status;
+          nextInterest.equals(0) && nextPrincipal.equals(0) && nextPenalties.equals(0)
+            ? LoanStatus.PAID_OFF
+            : loan.status;
 
-        const ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
-          financialAccountId: accountId,
-          groupId: context.groupId,
-          currency: context.currency,
-          actorUserId,
-          category: TransactionCategory.LOAN_REPAYMENT,
-          amount,
-          description: `Loan repayment (Interest: ${formatMoneyString(allocatedToInterest)}, Principal: ${formatMoneyString(allocatedToPrincipal)})`,
-          transactionDate: repaidAt,
-          paymentMethod: dto.paymentMethod,
-          externalReference: dto.paymentReference,
-          idempotencyKey: dto.idempotencyKey,
-          lines: [
+        let poolRepaymentTxId: string | null = null;
+        let ledgerTx;
+
+        if (loan.fundingAccountId) {
+          if (loan.fundingAccountId !== accountId) {
+            await this.ledgerService.acquireAccountLock(tx, loan.fundingAccountId);
+          }
+          const poolLines: Array<{
+            ledgerCode: string;
+            debitAmount: Decimal;
+            creditAmount: Decimal;
+            memo?: string;
+          }> = [
             {
               ledgerCode: assetCode,
               debitAmount: amount,
               creditAmount: new Decimal(0),
-              memo: `Loan repayment receipt (${dto.paymentMethod})`,
+              memo: `Loan repayment receipt into investment pool (${dto.paymentMethod})`,
             },
-            {
-              ledgerCode: '1200',
+          ];
+          if (allocatedToPrincipal.greaterThan(0)) {
+            poolLines.push({
+              ledgerCode: '1210',
               debitAmount: new Decimal(0),
-              creditAmount: amount,
-              memo: `Repayment applied: Interest ${formatMoneyString(allocatedToInterest)} / Principal ${formatMoneyString(allocatedToPrincipal)}`,
-            },
-          ],
-        });
+              creditAmount: allocatedToPrincipal,
+              memo: 'Loan principal restored to pool (not income)',
+            });
+          }
+          if (allocatedToInterest.greaterThan(0)) {
+            poolLines.push({
+              ledgerCode: '4100',
+              debitAmount: new Decimal(0),
+              creditAmount: allocatedToInterest,
+              memo: 'Loan interest income received by pool',
+            });
+          }
+          if (allocatedToPenalties.greaterThan(0)) {
+            poolLines.push({
+              ledgerCode: '4200',
+              debitAmount: new Decimal(0),
+              creditAmount: allocatedToPenalties,
+              memo: 'Loan penalty income collected by pool',
+            });
+          }
+
+          const poolTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
+            financialAccountId: loan.fundingAccountId,
+            groupId: context.groupId,
+            currency: context.currency,
+            actorUserId,
+            category: TransactionCategory.LOAN_REPAYMENT,
+            amount,
+            description: `Pool loan repayment (Principal: ${formatMoneyString(allocatedToPrincipal)}, Interest: ${formatMoneyString(allocatedToInterest)}, Penalties: ${formatMoneyString(allocatedToPenalties)})`,
+            transactionDate: repaidAt,
+            paymentMethod: dto.paymentMethod,
+            externalReference: dto.paymentReference,
+            idempotencyKey: dto.idempotencyKey ? `pool:${dto.idempotencyKey}` : undefined,
+            lines: poolLines,
+          });
+          poolRepaymentTxId = poolTx.id;
+
+          ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
+            financialAccountId: accountId,
+            groupId: context.groupId,
+            currency: context.currency,
+            actorUserId,
+            category: TransactionCategory.LOAN_REPAYMENT,
+            amount,
+            description: `Loan repayment to Share-Based Savings pool (Interest: ${formatMoneyString(allocatedToInterest)}, Principal: ${formatMoneyString(allocatedToPrincipal)})`,
+            transactionDate: repaidAt,
+            paymentMethod: dto.paymentMethod,
+            externalReference: dto.paymentReference,
+            idempotencyKey: dto.idempotencyKey,
+            lines: [
+              {
+                ledgerCode: '2210',
+                debitAmount: amount,
+                creditAmount: new Decimal(0),
+                memo: 'Due to funding pool reduced by borrower repayment',
+              },
+              {
+                ledgerCode: '1200',
+                debitAmount: new Decimal(0),
+                creditAmount: amount,
+                memo: `Repayment applied: Interest ${formatMoneyString(allocatedToInterest)} / Principal ${formatMoneyString(allocatedToPrincipal)}`,
+              },
+            ],
+          });
+        } else {
+          ledgerTx = await this.ledgerService.postAutomatedTransactionInTx(tx, {
+            financialAccountId: accountId,
+            groupId: context.groupId,
+            currency: context.currency,
+            actorUserId,
+            category: TransactionCategory.LOAN_REPAYMENT,
+            amount,
+            description: `Loan repayment (Interest: ${formatMoneyString(allocatedToInterest)}, Principal: ${formatMoneyString(allocatedToPrincipal)})`,
+            transactionDate: repaidAt,
+            paymentMethod: dto.paymentMethod,
+            externalReference: dto.paymentReference,
+            idempotencyKey: dto.idempotencyKey,
+            lines: [
+              {
+                ledgerCode: assetCode,
+                debitAmount: amount,
+                creditAmount: new Decimal(0),
+                memo: `Loan repayment receipt (${dto.paymentMethod})`,
+              },
+              {
+                ledgerCode: '1200',
+                debitAmount: new Decimal(0),
+                creditAmount: amount,
+                memo: `Repayment applied: Interest ${formatMoneyString(allocatedToInterest)} / Principal ${formatMoneyString(allocatedToPrincipal)}`,
+              },
+            ],
+          });
+        }
 
         const repayment = await tx.loanRepayment.create({
           data: {
             loanId: loan.id,
             transactionId: ledgerTx.id,
+            ...(poolRepaymentTxId ? { poolRepaymentTxId } : {}),
             totalAmount: new Prisma.Decimal(amount.toFixed(4)),
             allocatedToInterest: new Prisma.Decimal(allocatedToInterest.toFixed(4)),
             allocatedToPrincipal: new Prisma.Decimal(allocatedToPrincipal.toFixed(4)),
+            allocatedToPenalties: new Prisma.Decimal(allocatedToPenalties.toFixed(4)),
             recordedById: actorUserId,
             repaidAt,
           },
@@ -1112,6 +1575,9 @@ export class SavingsLendingService {
           data: {
             outstandingInterest: new Prisma.Decimal(nextInterest.toFixed(4)),
             outstandingPrincipal: new Prisma.Decimal(nextPrincipal.toFixed(4)),
+            ...(allocatedToPenalties.greaterThan(0)
+              ? { outstandingPenalties: new Prisma.Decimal(nextPenalties.toFixed(4)) }
+              : {}),
             status: nextStatus,
           },
         });
@@ -1244,6 +1710,117 @@ export class SavingsLendingService {
         typeof savings.minRemainingBalance === 'string'
           ? savings.minRemainingBalance
           : DEFAULT_SAVINGS_RULES.minRemainingBalance,
+    };
+  }
+
+  private async computePoolAvailabilityInTx(
+    client: Prisma.TransactionClient | PrismaService,
+    fundingAccountId: string,
+    excludePendingLoanId?: string,
+  ) {
+    const [shareConfig, fundedLoans, cashLedgerAccounts] = await Promise.all([
+      client.shareConfiguration
+        ? client.shareConfiguration.findUnique({ where: { financialAccountId: fundingAccountId } })
+        : Promise.resolve(null),
+      client.loan
+        ? client.loan.findMany({
+            where: {
+              fundingAccountId,
+              status: { in: [LoanStatus.ACTIVE, LoanStatus.OVERDUE, LoanStatus.DEFAULTED] },
+            },
+            select: {
+              id: true,
+              principalAmount: true,
+              outstandingPrincipal: true,
+              outstandingInterest: true,
+              disbursedAt: true,
+            },
+          })
+        : Promise.resolve([]),
+      client.ledgerAccount
+        ? client.ledgerAccount.findMany({
+            where: { financialAccountId: fundingAccountId, code: { in: ['1000', '1100'] } },
+            select: { id: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    let cashAvailable = new Decimal(0);
+    if (cashLedgerAccounts.length > 0 && client.journalLine) {
+      const grouped = await client.journalLine.groupBy({
+        by: ['ledgerAccountId'],
+        where: { ledgerAccountId: { in: cashLedgerAccounts.map((a) => a.id) } },
+        _sum: { debitAmount: true, creditAmount: true },
+      });
+      for (const row of grouped) {
+        const d = toDecimal(row._sum.debitAmount?.toString() ?? '0');
+        const c = toDecimal(row._sum.creditAmount?.toString() ?? '0');
+        cashAvailable = cashAvailable.plus(d.minus(c));
+      }
+    }
+
+    let outstandingLoanPrincipal = new Decimal(0);
+    let pendingDisbursements = new Decimal(0);
+    for (const l of fundedLoans) {
+      if (!l.disbursedAt) {
+        if (l.id !== excludePendingLoanId) {
+          pendingDisbursements = pendingDisbursements.plus(toDecimal(l.principalAmount.toString()));
+        }
+      } else {
+        outstandingLoanPrincipal = outstandingLoanPrincipal.plus(
+          toDecimal(l.outstandingPrincipal.toString()),
+        );
+      }
+    }
+
+    const totalPoolPosition = cashAvailable.plus(outstandingLoanPrincipal);
+    const reservePct = shareConfig?.liquidityReservePercent
+      ? toDecimal(shareConfig.liquidityReservePercent.toString())
+      : new Decimal(10);
+    const minReserve = shareConfig?.minLiquidityReserve
+      ? toDecimal(shareConfig.minLiquidityReserve.toString())
+      : new Decimal(0);
+    const requiredReserves = Decimal.max(
+      minReserve,
+      totalPoolPosition.times(reservePct).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP),
+    );
+    const maxLendingPct = shareConfig?.maxLendingPercent
+      ? toDecimal(shareConfig.maxLendingPercent.toString())
+      : new Decimal(80);
+    const maxLendablePool = totalPoolPosition
+      .times(maxLendingPct)
+      .div(100)
+      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const currentExposure = outstandingLoanPrincipal.plus(pendingDisbursements);
+    let availableByExposure = Decimal.max(0, maxLendablePool.minus(currentExposure));
+    if (
+      shareConfig?.totalLendingExposureLimit !== null &&
+      shareConfig?.totalLendingExposureLimit !== undefined
+    ) {
+      availableByExposure = Decimal.min(
+        availableByExposure,
+        Decimal.max(
+          0,
+          toDecimal(shareConfig.totalLendingExposureLimit.toString()).minus(currentExposure),
+        ),
+      );
+    }
+    const availableByCash = Decimal.max(
+      0,
+      cashAvailable.minus(requiredReserves).minus(pendingDisbursements),
+    );
+    const availableForNewLoans = Decimal.min(availableByCash, availableByExposure);
+
+    return {
+      totalPoolPosition: formatMoneyString(totalPoolPosition),
+      cashAvailable: formatMoneyString(cashAvailable),
+      outstandingLoanPrincipal: formatMoneyString(outstandingLoanPrincipal),
+      pendingDisbursements: formatMoneyString(pendingDisbursements),
+      requiredReserves: formatMoneyString(requiredReserves),
+      availableForNewLoans: formatMoneyString(availableForNewLoans),
+      maxIndividualLoan: shareConfig?.maxIndividualLoan
+        ? formatMoneyString(toDecimal(shareConfig.maxIndividualLoan.toString()))
+        : null,
     };
   }
 
