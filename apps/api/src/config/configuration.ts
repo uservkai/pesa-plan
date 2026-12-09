@@ -41,7 +41,10 @@ export default (): AppConfiguration => {
 
   return {
     nodeEnv,
-    port: Number.parseInt(process.env.API_PORT ?? '3000', 10),
+    port: Number.parseInt(
+      process.env.PORT ?? process.env.API_PORT ?? '3000',
+      10,
+    ),
     timezone: process.env.APP_TIMEZONE ?? 'Africa/Nairobi',
     defaultCurrency: process.env.DEFAULT_CURRENCY ?? 'KES',
     corsOrigins: (process.env.CORS_ORIGINS ?? 'http://localhost:5173')
