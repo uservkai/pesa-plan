@@ -11,7 +11,7 @@ describe('AccountsService', () => {
   let prisma: {
     group: { findUnique: jest.Mock };
     role: { findUnique: jest.Mock };
-    financialAccount: { create: jest.Mock; findUnique: jest.Mock; update: jest.Mock; delete: jest.Mock };
+    financialAccount: { create: jest.Mock; findUnique: jest.Mock; findMany: jest.Mock; update: jest.Mock; delete: jest.Mock };
     accountConfiguration: { create: jest.Mock };
     accountMembership: { create: jest.Mock; findMany: jest.Mock; upsert: jest.Mock };
     groupMembership: { findUnique: jest.Mock };
@@ -36,6 +36,7 @@ describe('AccountsService', () => {
       financialAccount: {
         create: jest.fn(),
         findUnique: jest.fn(),
+        findMany: jest.fn(),
         update: jest.fn(),
         delete: jest.fn(),
       },
@@ -147,50 +148,68 @@ describe('AccountsService', () => {
   });
 
   it('lists multiple accounts per group with derived balances', async () => {
-    prisma.accountMembership.findMany.mockResolvedValue([
+    prisma.groupMembership.findUnique.mockResolvedValue({
+      id: 'gm-1',
+      status: GroupMembershipStatus.ACTIVE,
+      role: {
+        id: 'r-1',
+        code: 'OWNER',
+        name: 'Group Owner',
+        rolePermissions: [{ permission: { code: 'VIEW_ACCOUNT' } }],
+      },
+    });
+    prisma.financialAccount.findMany.mockResolvedValue([
       {
-        financialAccount: {
-          id: 'acct-1',
-          groupId: 'grp-1',
-          name: 'Harambee',
-          accountType: AccountType.FUNDRAISING,
-          description: null,
-          purpose: null,
-          currency: 'KES',
-          status: AccountStatus.ACTIVE,
-          contributionVisibility: 'TRANSPARENT',
-          createdAt: new Date(),
-          _count: { transactions: 2, memberships: 3 },
-        },
-        role: {
-          id: 'r-1',
-          code: 'OWNER',
-          name: 'Group Owner',
-          rolePermissions: [{ permission: { code: 'VIEW_ACCOUNT' } }],
-        },
-        permissionOverrides: [],
+        id: 'acct-1',
+        groupId: 'grp-1',
+        name: 'Harambee',
+        accountType: AccountType.FUNDRAISING,
+        description: null,
+        purpose: null,
+        currency: 'KES',
+        status: AccountStatus.ACTIVE,
+        contributionVisibility: 'TRANSPARENT',
+        configuration: null,
+        createdAt: new Date(),
+        _count: { transactions: 2, memberships: 3 },
+        memberships: [
+          {
+            status: 'ACTIVE',
+            role: {
+              id: 'r-1',
+              code: 'OWNER',
+              name: 'Group Owner',
+              rolePermissions: [{ permission: { code: 'VIEW_ACCOUNT' } }],
+            },
+            permissionOverrides: [],
+          },
+        ],
       },
       {
-        financialAccount: {
-          id: 'acct-2',
-          groupId: 'grp-1',
-          name: 'Welfare',
-          accountType: AccountType.WELFARE_EMERGENCY,
-          description: null,
-          purpose: null,
-          currency: 'KES',
-          status: AccountStatus.ACTIVE,
-          contributionVisibility: 'PRIVATE',
-          createdAt: new Date(),
-          _count: { transactions: 0, memberships: 1 },
-        },
-        role: {
-          id: 'r-2',
-          code: 'TREASURER',
-          name: 'Treasurer',
-          rolePermissions: [{ permission: { code: 'VIEW_ACCOUNT' } }],
-        },
-        permissionOverrides: [],
+        id: 'acct-2',
+        groupId: 'grp-1',
+        name: 'Welfare',
+        accountType: AccountType.WELFARE_EMERGENCY,
+        description: null,
+        purpose: null,
+        currency: 'KES',
+        status: AccountStatus.ACTIVE,
+        contributionVisibility: 'PRIVATE',
+        configuration: null,
+        createdAt: new Date(),
+        _count: { transactions: 0, memberships: 1 },
+        memberships: [
+          {
+            status: 'ACTIVE',
+            role: {
+              id: 'r-2',
+              code: 'TREASURER',
+              name: 'Treasurer',
+              rolePermissions: [{ permission: { code: 'VIEW_ACCOUNT' } }],
+            },
+            permissionOverrides: [],
+          },
+        ],
       },
     ]);
     ledgerService.getRecordedBalancesForAccounts.mockResolvedValue(
@@ -363,5 +382,72 @@ describe('AccountsService', () => {
     await expect(
       service.reopenAccount('acct-1', 'user-1', ctx, { reason: '  no  ' }),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('lists group financial accounts for an active group member without per-account membership, while excluding account-suspended and non-group users', async () => {
+    prisma.groupMembership.findUnique.mockResolvedValue({
+      id: 'gm-2',
+      status: GroupMembershipStatus.ACTIVE,
+      role: {
+        id: 'role-member',
+        code: 'MEMBER',
+        name: 'Member',
+        rolePermissions: [
+          { permission: { code: 'VIEW_ACCOUNT' } },
+          { permission: { code: 'VIEW_SUMMARY' } },
+        ],
+      },
+    });
+    prisma.financialAccount.findMany.mockResolvedValue([
+      {
+        id: 'acct-1',
+        groupId: 'grp-1',
+        name: 'General Fund',
+        accountType: AccountType.FUNDRAISING,
+        description: null,
+        purpose: null,
+        currency: 'KES',
+        status: AccountStatus.ACTIVE,
+        contributionVisibility: 'TRANSPARENT',
+        configuration: { reconciliationPolicy: 'EXTERNAL_RECONCILIATION_OPTIONAL' },
+        createdAt: new Date('2026-12-01T00:00:00Z'),
+        _count: { transactions: 2, memberships: 1 },
+        memberships: [],
+      },
+      {
+        id: 'acct-2',
+        groupId: 'grp-1',
+        name: 'Restricted Account',
+        accountType: AccountType.CUSTOM,
+        description: null,
+        purpose: null,
+        currency: 'KES',
+        status: AccountStatus.ACTIVE,
+        contributionVisibility: 'TRANSPARENT',
+        configuration: null,
+        createdAt: new Date('2026-12-02T00:00:00Z'),
+        _count: { transactions: 0, memberships: 1 },
+        memberships: [{ status: 'SUSPENDED', role: { id: 'r', code: 'MEMBER', name: 'Member', rolePermissions: [] }, permissionOverrides: [] }],
+      },
+    ]);
+    ledgerService.getRecordedBalancesForAccounts.mockResolvedValue(new Map([['acct-1', '5000.00']]));
+
+    const visible = await service.listGroupAccounts('grp-1', 'user-2');
+    expect(visible).toHaveLength(1);
+    expect(visible[0].id).toBe('acct-1');
+    expect(visible[0].recordedBalance).toBe('5000.00');
+    expect(visible[0].currentUserRole.code).toBe('MEMBER');
+    expect(visible[0].permissions).toEqual(['VIEW_ACCOUNT', 'VIEW_SUMMARY']);
+
+    // Suspended or non-member of the group sees nothing
+    prisma.groupMembership.findUnique.mockResolvedValueOnce({
+      id: 'gm-2',
+      status: GroupMembershipStatus.SUSPENDED,
+      role: { id: 'role-member', code: 'MEMBER', name: 'Member', rolePermissions: [] },
+    });
+    await expect(service.listGroupAccounts('grp-1', 'user-2')).resolves.toEqual([]);
+
+    prisma.groupMembership.findUnique.mockResolvedValueOnce(null);
+    await expect(service.listGroupAccounts('grp-1', 'outsider')).resolves.toEqual([]);
   });
 });

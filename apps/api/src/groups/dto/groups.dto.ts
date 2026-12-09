@@ -1,6 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { OfficialPosition } from '@prisma/client';
 import {
   IsEmail,
+  IsEnum,
   IsIn,
   IsNotEmpty,
   IsOptional,
@@ -141,6 +143,13 @@ export class ChangeMemberRoleDto {
   @IsString()
   @IsIn(GROUP_ROLE_CODES)
   roleCode!: string;
+}
+
+export class UpdateMemberPositionDto {
+  @ApiPropertyOptional({ enum: OfficialPosition, nullable: true })
+  @IsOptional()
+  @IsEnum(OfficialPosition)
+  officialPosition?: OfficialPosition | null;
 }
 
 export class TransferOwnershipDto {

@@ -26,6 +26,7 @@ import {
   ReviewMembershipRequestDto,
   TransferOwnershipDto,
   UpdateGroupDto,
+  UpdateMemberPositionDto,
 } from './dto/groups.dto';
 
 @Injectable()
@@ -145,6 +146,8 @@ export class GroupsService {
         code: m.role.code,
         name: m.role.name,
       },
+      officialPosition: m.officialPosition ?? null,
+      isOwner: m.role.code === 'OWNER',
       permissions: m.role.rolePermissions.map((rp) => rp.permission.code),
     }));
   }
@@ -186,6 +189,8 @@ export class GroupsService {
         code: context.roleCode,
         name: context.roleName,
       },
+      officialPosition: context.officialPosition ?? null,
+      isOwner: context.roleCode === 'OWNER',
       permissions: context.permissions,
     };
   }
@@ -332,6 +337,8 @@ export class GroupsService {
       userId: m.userId,
       status: m.status,
       joinedAt: m.joinedAt,
+      officialPosition: m.officialPosition ?? null,
+      isOwner: m.role.code === 'OWNER',
       user: m.user,
       role: m.role,
     }));
@@ -418,6 +425,82 @@ export class GroupsService {
       );
 
       return updated;
+    });
+  }
+
+  async updateMemberPosition(
+    groupId: string,
+    targetMembershipId: string,
+    actorUserId: string,
+    actorContext: ActiveGroupContext,
+    dto: UpdateMemberPositionDto,
+  ) {
+    const targetMembership = await this.prisma.groupMembership.findFirst({
+      where: { id: targetMembershipId, groupId },
+      include: { role: true, user: { select: { id: true, fullName: true, email: true } } },
+    });
+
+    if (!targetMembership || targetMembership.status !== GroupMembershipStatus.ACTIVE) {
+      throw new NotFoundException('Active group membership not found.');
+    }
+
+    if (targetMembership.role.code === 'OWNER' && actorContext.roleCode !== 'OWNER') {
+      throw new ForbiddenException(
+        "Only a group owner can assign or modify the group owner's official position.",
+      );
+    }
+
+    const nextPosition = dto.officialPosition ?? null;
+    if ((targetMembership.officialPosition ?? null) === nextPosition) {
+      return {
+        id: targetMembership.id,
+        groupId: targetMembership.groupId,
+        userId: targetMembership.userId,
+        status: targetMembership.status,
+        officialPosition: nextPosition,
+        isOwner: targetMembership.role.code === 'OWNER',
+        user: targetMembership.user,
+        role: {
+          id: targetMembership.role.id,
+          code: targetMembership.role.code,
+          name: targetMembership.role.name,
+          scope: targetMembership.role.scope,
+        },
+      };
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.groupMembership.update({
+        where: { id: targetMembership.id },
+        data: { officialPosition: nextPosition },
+        include: {
+          user: { select: { id: true, fullName: true, email: true, phone: true } },
+          role: { select: { id: true, code: true, name: true, scope: true } },
+        },
+      });
+
+      await this.auditService.log(
+        {
+          actorUserId,
+          groupId,
+          action: 'GROUP_MEMBER_POSITION_UPDATED',
+          resourceType: 'GroupMembership',
+          resourceId: targetMembership.id,
+          previousValues: { officialPosition: targetMembership.officialPosition ?? null },
+          newValues: { officialPosition: nextPosition },
+          metadata: {
+            targetUserId: targetMembership.userId,
+            roleCode: targetMembership.role.code,
+          },
+        },
+        tx,
+      );
+
+      return {
+        ...updated,
+        officialPosition: updated.officialPosition ?? null,
+        isOwner: updated.role.code === 'OWNER',
+      };
     });
   }
 

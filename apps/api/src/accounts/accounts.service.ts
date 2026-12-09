@@ -129,26 +129,11 @@ export class AccountsService {
   }
 
   async listGroupAccounts(groupId: string, userId: string) {
-    const memberships = await this.prisma.accountMembership.findMany({
+    const groupMembership = await this.prisma.groupMembership.findUnique({
       where: {
-        userId,
-        status: AccountMembershipStatus.ACTIVE,
-        financialAccount: {
-          groupId,
-        },
+        groupId_userId: { groupId, userId },
       },
       include: {
-        financialAccount: {
-          include: {
-            configuration: { select: { reconciliationPolicy: true } },
-            _count: {
-              select: {
-                transactions: { where: { status: TransactionStatus.POSTED } },
-                memberships: { where: { status: AccountMembershipStatus.ACTIVE } },
-              },
-            },
-          },
-        },
         role: {
           include: {
             rolePermissions: {
@@ -156,46 +141,100 @@ export class AccountsService {
             },
           },
         },
-        permissionOverrides: {
-          include: { permission: { select: { code: true } } },
+      },
+    });
+
+    if (!groupMembership || groupMembership.status !== GroupMembershipStatus.ACTIVE) {
+      return [];
+    }
+
+    const groupPermissions = groupMembership.role.rolePermissions.map((rp) => rp.permission.code);
+    const canViewByGroupRole = groupPermissions.includes('VIEW_ACCOUNT');
+
+    const accounts = await this.prisma.financialAccount.findMany({
+      where: { groupId },
+      include: {
+        configuration: { select: { reconciliationPolicy: true } },
+        _count: {
+          select: {
+            transactions: { where: { status: TransactionStatus.POSTED } },
+            memberships: { where: { status: AccountMembershipStatus.ACTIVE } },
+          },
+        },
+        memberships: {
+          where: { userId },
+          include: {
+            role: {
+              include: {
+                rolePermissions: {
+                  include: { permission: { select: { code: true } } },
+                },
+              },
+            },
+            permissionOverrides: {
+              include: { permission: { select: { code: true } } },
+            },
+          },
         },
       },
       orderBy: { createdAt: 'asc' },
     });
 
-    const accountIds = memberships.map((m) => m.financialAccount.id);
+    const visibleAccounts = accounts.filter((account) => {
+      const acctMembership = account.memberships[0];
+      if (acctMembership) {
+        return acctMembership.status === AccountMembershipStatus.ACTIVE;
+      }
+      return canViewByGroupRole;
+    });
+
+    const accountIds = visibleAccounts.map((a) => a.id);
     const balances = await this.ledgerService.getRecordedBalancesForAccounts(accountIds);
 
-    return memberships.map((m) => {
-      const effectivePerms = new Set(m.role.rolePermissions.map((rp) => rp.permission.code));
-      for (const ov of m.permissionOverrides) {
-        if (ov.granted) effectivePerms.add(ov.permission.code);
-        else effectivePerms.delete(ov.permission.code);
+    return visibleAccounts.map((account) => {
+      const acctMembership = account.memberships[0];
+      let role = {
+        id: groupMembership.role.id,
+        code: groupMembership.role.code,
+        name: groupMembership.role.name,
+      };
+      let permissions = groupPermissions;
+
+      if (acctMembership) {
+        const effectivePerms = new Set(
+          acctMembership.role.rolePermissions.map((rp) => rp.permission.code),
+        );
+        for (const ov of acctMembership.permissionOverrides) {
+          if (ov.granted) effectivePerms.add(ov.permission.code);
+          else effectivePerms.delete(ov.permission.code);
+        }
+        role = {
+          id: acctMembership.role.id,
+          code: acctMembership.role.code,
+          name: acctMembership.role.name,
+        };
+        permissions = Array.from(effectivePerms);
       }
 
       return {
-        id: m.financialAccount.id,
-        groupId: m.financialAccount.groupId,
-        name: m.financialAccount.name,
-        accountType: m.financialAccount.accountType,
-        description: m.financialAccount.description,
-        purpose: m.financialAccount.purpose,
-        currency: m.financialAccount.currency,
-        status: m.financialAccount.status,
-        contributionVisibility: m.financialAccount.contributionVisibility,
+        id: account.id,
+        groupId: account.groupId,
+        name: account.name,
+        accountType: account.accountType,
+        description: account.description,
+        purpose: account.purpose,
+        currency: account.currency,
+        status: account.status,
+        contributionVisibility: account.contributionVisibility,
         reconciliationPolicy:
-          m.financialAccount.configuration?.reconciliationPolicy ??
+          account.configuration?.reconciliationPolicy ??
           ReconciliationPolicy.EXTERNAL_RECONCILIATION_OPTIONAL,
-        createdAt: m.financialAccount.createdAt,
-        recordedBalance: balances.get(m.financialAccount.id) ?? '0.00',
-        postedTransactionCount: m.financialAccount._count.transactions,
-        memberCount: m.financialAccount._count.memberships,
-        currentUserRole: {
-          id: m.role.id,
-          code: m.role.code,
-          name: m.role.name,
-        },
-        permissions: Array.from(effectivePerms),
+        createdAt: account.createdAt,
+        recordedBalance: balances.get(account.id) ?? '0.00',
+        postedTransactionCount: account._count.transactions,
+        memberCount: account._count.memberships,
+        currentUserRole: role,
+        permissions,
       };
     });
   }

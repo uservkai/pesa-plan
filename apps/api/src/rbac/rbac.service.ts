@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { AccountMembershipStatus, GroupMembershipStatus, RoleScope } from '@prisma/client';
+import { AccountMembershipStatus, GroupMembershipStatus, OfficialPosition, RoleScope } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { SYSTEM_PERMISSIONS, SYSTEM_ROLES } from './rbac.constants';
 
@@ -10,6 +10,7 @@ export interface ActiveGroupContext {
   roleId: string;
   roleCode: string;
   roleName: string;
+  officialPosition?: OfficialPosition | null;
   permissions: string[];
 }
 
@@ -131,6 +132,7 @@ export class RbacService {
       roleId: membership.role.id,
       roleCode: membership.role.code,
       roleName: membership.role.name,
+      officialPosition: membership.officialPosition ?? null,
       permissions: membership.role.rolePermissions.map((rp) => rp.permission.code),
     };
   }
@@ -171,62 +173,33 @@ export class RbacService {
     userId: string,
     permissionCode: string,
   ): Promise<boolean> {
-    const accountMembership = await this.prisma.accountMembership.findUnique({
-      where: {
-        financialAccountId_userId: {
-          financialAccountId,
-          userId,
-        },
-      },
-      include: {
-        financialAccount: {
-          select: { groupId: true },
-        },
-        role: {
-          include: {
-            rolePermissions: {
-              include: {
-                permission: { select: { code: true } },
-              },
-            },
-          },
-        },
-        permissionOverrides: {
-          include: {
-            permission: { select: { code: true } },
-          },
-        },
-      },
-    });
-
-    if (!accountMembership || accountMembership.status !== AccountMembershipStatus.ACTIVE) {
-      return false;
-    }
-
-    const groupContext = await this.getActiveGroupContext(
-      accountMembership.financialAccount.groupId,
-      userId,
-    );
-    if (!groupContext) {
-      return false;
-    }
-
-    const override = accountMembership.permissionOverrides.find(
-      (item) => item.permission.code === permissionCode,
-    );
-    if (override) {
-      return override.granted;
-    }
-
-    return accountMembership.role.rolePermissions.some(
-      (rp) => rp.permission.code === permissionCode,
-    );
+    const context = await this.getActiveAccountContext(financialAccountId, userId);
+    return Boolean(context && context.permissions.includes(permissionCode));
   }
 
   async getActiveAccountContext(
     financialAccountId: string,
     userId: string,
   ): Promise<ActiveAccountContext | null> {
+    const account = await this.prisma.financialAccount.findUnique({
+      where: { id: financialAccountId },
+      select: {
+        id: true,
+        groupId: true,
+        status: true,
+        accountType: true,
+        currency: true,
+      },
+    });
+    if (!account) {
+      return null;
+    }
+
+    const groupContext = await this.getActiveGroupContext(account.groupId, userId);
+    if (!groupContext) {
+      return null;
+    }
+
     const accountMembership = await this.prisma.accountMembership.findUnique({
       where: {
         financialAccountId_userId: {
@@ -235,15 +208,6 @@ export class RbacService {
         },
       },
       include: {
-        financialAccount: {
-          select: {
-            id: true,
-            groupId: true,
-            status: true,
-            accountType: true,
-            currency: true,
-          },
-        },
         role: {
           include: {
             rolePermissions: {
@@ -261,40 +225,51 @@ export class RbacService {
       },
     });
 
-    if (!accountMembership || accountMembership.status !== AccountMembershipStatus.ACTIVE) {
-      return null;
-    }
-
-    const groupContext = await this.getActiveGroupContext(
-      accountMembership.financialAccount.groupId,
-      userId,
-    );
-    if (!groupContext) {
-      return null;
-    }
-
-    const effectivePermissions = new Set(
-      accountMembership.role.rolePermissions.map((rp) => rp.permission.code),
-    );
-    for (const override of accountMembership.permissionOverrides) {
-      if (override.granted) {
-        effectivePermissions.add(override.permission.code);
-      } else {
-        effectivePermissions.delete(override.permission.code);
+    if (accountMembership) {
+      if (accountMembership.status !== AccountMembershipStatus.ACTIVE) {
+        return null;
       }
+
+      const effectivePermissions = new Set(
+        accountMembership.role.rolePermissions.map((rp) => rp.permission.code),
+      );
+      for (const override of accountMembership.permissionOverrides) {
+        if (override.granted) {
+          effectivePermissions.add(override.permission.code);
+        } else {
+          effectivePermissions.delete(override.permission.code);
+        }
+      }
+
+      return {
+        membershipId: accountMembership.id,
+        accountId: account.id,
+        groupId: account.groupId,
+        accountStatus: account.status,
+        accountType: account.accountType,
+        currency: account.currency,
+        roleId: accountMembership.role.id,
+        roleCode: accountMembership.role.code,
+        roleName: accountMembership.role.name,
+        permissions: Array.from(effectivePermissions),
+      };
+    }
+
+    if (!groupContext.permissions.includes('VIEW_ACCOUNT')) {
+      return null;
     }
 
     return {
-      membershipId: accountMembership.id,
-      accountId: accountMembership.financialAccount.id,
-      groupId: accountMembership.financialAccount.groupId,
-      accountStatus: accountMembership.financialAccount.status,
-      accountType: accountMembership.financialAccount.accountType,
-      currency: accountMembership.financialAccount.currency,
-      roleId: accountMembership.role.id,
-      roleCode: accountMembership.role.code,
-      roleName: accountMembership.role.name,
-      permissions: Array.from(effectivePermissions),
+      membershipId: groupContext.membershipId,
+      accountId: account.id,
+      groupId: account.groupId,
+      accountStatus: account.status,
+      accountType: account.accountType,
+      currency: account.currency,
+      roleId: groupContext.roleId,
+      roleCode: groupContext.roleCode,
+      roleName: groupContext.roleName,
+      permissions: groupContext.permissions,
     };
   }
 

@@ -1,5 +1,5 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
-import { GroupMembershipStatus, GroupStatus, InvitationStatus, RoleScope } from '@prisma/client';
+import { GroupMembershipStatus, GroupStatus, InvitationStatus, OfficialPosition, RoleScope } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ActiveGroupContext, RbacService } from '../rbac/rbac.service';
@@ -197,5 +197,104 @@ describe('GroupsService', () => {
 
     const accepted = await service.acceptInvitation('inv-1', 'user-2');
     expect(accepted.role.code).toBe('TREASURER');
+  });
+
+  it('allows group owner to hold Chairperson, Treasurer, or Secretary position without losing ownership, and allows clearing position', async () => {
+    const ownerCtx: ActiveGroupContext = {
+      membershipId: 'gm-owner',
+      groupId: 'grp-1',
+      groupStatus: 'ACTIVE',
+      roleId: 'role-owner',
+      roleCode: 'OWNER',
+      roleName: 'Group Owner',
+      officialPosition: null,
+      permissions: ['MANAGE_ROLES', 'MANAGE_GROUP'],
+    };
+
+    for (const pos of [OfficialPosition.CHAIRPERSON, OfficialPosition.TREASURER, OfficialPosition.SECRETARY]) {
+      prisma.groupMembership.findFirst.mockResolvedValueOnce({
+        id: 'gm-owner',
+        groupId: 'grp-1',
+        userId: 'user-owner',
+        status: GroupMembershipStatus.ACTIVE,
+        officialPosition: null,
+        role: { id: 'role-owner', code: 'OWNER', name: 'Group Owner', scope: RoleScope.GROUP },
+        user: { id: 'user-owner', fullName: 'Owner', email: 'owner@example.com' },
+      });
+      prisma.groupMembership.update.mockResolvedValueOnce({
+        id: 'gm-owner',
+        groupId: 'grp-1',
+        userId: 'user-owner',
+        status: GroupMembershipStatus.ACTIVE,
+        officialPosition: pos,
+        role: { id: 'role-owner', code: 'OWNER', name: 'Group Owner', scope: RoleScope.GROUP },
+        user: { id: 'user-owner', fullName: 'Owner', email: 'owner@example.com', phone: null },
+      });
+
+      const updated = await service.updateMemberPosition('grp-1', 'gm-owner', 'user-owner', ownerCtx, {
+        officialPosition: pos,
+      });
+      expect(updated.officialPosition).toBe(pos);
+      expect(updated.isOwner).toBe(true);
+      expect(updated.role.code).toBe('OWNER');
+      expect(updated.status).toBe(GroupMembershipStatus.ACTIVE);
+    }
+
+    // Clearing officialPosition preserves OWNER role and ACTIVE membership
+    prisma.groupMembership.findFirst.mockResolvedValueOnce({
+      id: 'gm-owner',
+      groupId: 'grp-1',
+      userId: 'user-owner',
+      status: GroupMembershipStatus.ACTIVE,
+      officialPosition: OfficialPosition.SECRETARY,
+      role: { id: 'role-owner', code: 'OWNER', name: 'Group Owner', scope: RoleScope.GROUP },
+      user: { id: 'user-owner', fullName: 'Owner', email: 'owner@example.com' },
+    });
+    prisma.groupMembership.update.mockResolvedValueOnce({
+      id: 'gm-owner',
+      groupId: 'grp-1',
+      userId: 'user-owner',
+      status: GroupMembershipStatus.ACTIVE,
+      officialPosition: null,
+      role: { id: 'role-owner', code: 'OWNER', name: 'Group Owner', scope: RoleScope.GROUP },
+      user: { id: 'user-owner', fullName: 'Owner', email: 'owner@example.com', phone: null },
+    });
+
+    const cleared = await service.updateMemberPosition('grp-1', 'gm-owner', 'user-owner', ownerCtx, {
+      officialPosition: null,
+    });
+    expect(cleared.officialPosition).toBeNull();
+    expect(cleared.isOwner).toBe(true);
+    expect(cleared.role.code).toBe('OWNER');
+    expect(cleared.status).toBe(GroupMembershipStatus.ACTIVE);
+  });
+
+  it('prevents non-owners from modifying the group owner official position', async () => {
+    const chairCtx: ActiveGroupContext = {
+      membershipId: 'gm-chair',
+      groupId: 'grp-1',
+      groupStatus: 'ACTIVE',
+      roleId: 'role-chair',
+      roleCode: 'CHAIRPERSON',
+      roleName: 'Chairperson',
+      officialPosition: OfficialPosition.CHAIRPERSON,
+      permissions: ['MANAGE_ROLES'],
+    };
+
+    prisma.groupMembership.findFirst.mockResolvedValueOnce({
+      id: 'gm-owner',
+      groupId: 'grp-1',
+      userId: 'user-owner',
+      status: GroupMembershipStatus.ACTIVE,
+      officialPosition: null,
+      role: { id: 'role-owner', code: 'OWNER', name: 'Group Owner', scope: RoleScope.GROUP },
+      user: { id: 'user-owner', fullName: 'Owner', email: 'owner@example.com' },
+    });
+
+    await expect(
+      service.updateMemberPosition('grp-1', 'gm-owner', 'user-chair', chairCtx, {
+        officialPosition: OfficialPosition.TREASURER,
+      }),
+    ).rejects.toThrow(ForbiddenException);
   });
 });

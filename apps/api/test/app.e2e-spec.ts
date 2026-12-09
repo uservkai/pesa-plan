@@ -241,10 +241,17 @@ describe('Platform Foundation & Phase 2 Auth/Groups (e2e)', () => {
       .expect(201);
     const accountId: string = acctRes.body.id;
 
-    // Member has NOT been granted access to this account -> 403
+    // Active group member (TREASURER) can view group account without manual per-account addition,
+    // while account-management actions like closing/settings remain restricted -> 403
     await memberAgent
       .get(`/api/v1/accounts/${accountId}`)
       .set('Authorization', `Bearer ${memberToken}`)
+      .expect(200);
+
+    await memberAgent
+      .patch(`/api/v1/accounts/${accountId}`)
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({ name: 'Unauthorized Rename' })
       .expect(403);
 
     step('11a. fetch ledger accounts');

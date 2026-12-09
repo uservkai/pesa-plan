@@ -25,6 +25,7 @@ import {
   ReviewMembershipRequestDto,
   TransferOwnershipDto,
   UpdateGroupDto,
+  UpdateMemberPositionDto,
 } from './dto/groups.dto';
 import { GroupsService } from './groups.service';
 
@@ -127,6 +128,20 @@ export class GroupsController {
     @Body() dto: ChangeMemberRoleDto,
   ) {
     return this.groupsService.changeMemberRole(groupId, memberId, user.id, req.groupContext!, dto);
+  }
+
+  @Patch(':groupId/members/:memberId/position')
+  @UseGuards(GroupPermissionGuard)
+  @RequirePermissions('MANAGE_ROLES')
+  @ApiOperation({ summary: 'Assign or clear a group member official position' })
+  async updateMemberPosition(
+    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Param('memberId', ParseUUIDPipe) memberId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: GroupScopedRequest,
+    @Body() dto: UpdateMemberPositionDto,
+  ) {
+    return this.groupsService.updateMemberPosition(groupId, memberId, user.id, req.groupContext!, dto);
   }
 
   @Post(':groupId/transfer-ownership')
