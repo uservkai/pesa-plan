@@ -3,9 +3,11 @@ import { savingsLendingApi } from '../../services/apiClient';
 import type {
   AccountStatus,
   LoanApplicationItem,
+  LoanConfigResponse,
   LoanConfigurationItem,
   LoanItem,
   SavingsSummary,
+  SharePoolPosition,
 } from '../../types/api';
 import { createIdempotencyKey } from '../../utils/idempotency';
 
@@ -26,6 +28,10 @@ export function SavingsLendingPanel({
 }: SavingsLendingPanelProps) {
   const [savings, setSavings] = useState<SavingsSummary | null>(null);
   const [loanConfig, setLoanConfig] = useState<LoanConfigurationItem | null>(null);
+  const [eligiblePools, setEligiblePools] = useState<
+    Array<{ id: string; name: string; currency: string; status: string }>
+  >([]);
+  const [poolPosition, setPoolPosition] = useState<SharePoolPosition | null>(null);
   const [applications, setApplications] = useState<LoanApplicationItem[]>([]);
   const [loans, setLoans] = useState<LoanItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -40,15 +46,23 @@ export function SavingsLendingPanel({
   const [minRemainingBalance, setMinRemainingBalance] = useState('0.00');
   const [expandedLoanId, setExpandedLoanId] = useState<string | null>(null);
 
-  // Loan config form
+  // Loan config & eligibility form
+  const [fundingAccountId, setFundingAccountId] = useState('');
   const [monthlyRate, setMonthlyRate] = useState('2.5');
   const [interestMethod, setInterestMethod] = useState('DECLINING_PRINCIPAL_SIMPLE');
   const [allocationMethod, setAllocationMethod] = useState('INTEREST_FIRST');
+  const [minSharesRequired, setMinSharesRequired] = useState('0');
+  const [maxLoanAmount, setMaxLoanAmount] = useState('');
+  const [maxLoanToShareRatio, setMaxLoanToShareRatio] = useState('');
+  const [maxRepaymentMonths, setMaxRepaymentMonths] = useState('24');
+  const [blockIfArrears, setBlockIfArrears] = useState(true);
+  const [blockIfExistingLoan, setBlockIfExistingLoan] = useState(false);
 
   // Loan application form
   const [reqAmount, setReqAmount] = useState('');
   const [reqPurpose, setReqPurpose] = useState('');
   const [reqMonths, setReqMonths] = useState('6');
+  const [reqSupport, setReqSupport] = useState('');
   const [savIdempotencyKey, setSavIdempotencyKey] = useState(() => createIdempotencyKey());
   const [submittingSav, setSubmittingSav] = useState(false);
   const [submittingLoanApp, setSubmittingLoanApp] = useState(false);
@@ -72,18 +86,48 @@ export function SavingsLendingPanel({
         savingsLendingApi.listApplications(accountId),
         savingsLendingApi.listLoans(accountId),
       ]);
+      const resolvedCfg: LoanConfigurationItem | null =
+        cfgData && 'configuration' in cfgData
+          ? (cfgData as LoanConfigResponse).configuration
+          : (cfgData as LoanConfigurationItem | null);
+      const resolvedPools =
+        cfgData && 'eligibleFundingAccounts' in cfgData
+          ? (cfgData as LoanConfigResponse).eligibleFundingAccounts
+          : [];
+      const resolvedPoolPos =
+        cfgData && 'poolPosition' in cfgData
+          ? (cfgData as LoanConfigResponse).poolPosition
+          : null;
+
       setSavings(savData);
-      setLoanConfig(cfgData);
+      setLoanConfig(resolvedCfg);
+      setEligiblePools(resolvedPools);
+      setPoolPosition(resolvedPoolPos);
       setApplications(appList);
       setLoans(loanList);
       if (savData.withdrawalRules) {
         setAllowWithdrawals(savData.withdrawalRules.allowWithdrawals);
         setMinRemainingBalance(savData.withdrawalRules.minRemainingBalance);
       }
-      if (cfgData) {
-        setMonthlyRate(cfgData.monthlyInterestRate);
-        setInterestMethod(cfgData.interestMethod);
-        setAllocationMethod(cfgData.repaymentAllocation);
+      if (resolvedCfg) {
+        setFundingAccountId(resolvedCfg.fundingAccountId ?? '');
+        setMonthlyRate(resolvedCfg.monthlyInterestRate);
+        setInterestMethod(resolvedCfg.interestMethod);
+        setAllocationMethod(resolvedCfg.repaymentAllocation);
+        if (resolvedCfg.minSharesRequired !== undefined) {
+          setMinSharesRequired(String(resolvedCfg.minSharesRequired));
+        }
+        setMaxLoanAmount(resolvedCfg.maxLoanAmount ?? '');
+        setMaxLoanToShareRatio(resolvedCfg.maxLoanToShareRatio ?? '');
+        if (resolvedCfg.maxRepaymentMonths !== undefined) {
+          setMaxRepaymentMonths(String(resolvedCfg.maxRepaymentMonths));
+        }
+        if (resolvedCfg.blockIfArrears !== undefined) {
+          setBlockIfArrears(resolvedCfg.blockIfArrears);
+        }
+        if (resolvedCfg.blockIfExistingLoan !== undefined) {
+          setBlockIfExistingLoan(resolvedCfg.blockIfExistingLoan);
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load savings & lending data.');
@@ -177,9 +221,16 @@ export function SavingsLendingPanel({
     setSavingLoanCfg(true);
     try {
       await savingsLendingApi.upsertLoanConfig(accountId, {
+        fundingAccountId: fundingAccountId || null,
         monthlyInterestRate: monthlyRate.trim(),
         interestMethod,
         repaymentAllocation: allocationMethod,
+        minSharesRequired: Number(minSharesRequired) || 0,
+        maxLoanAmount: maxLoanAmount.trim() || null,
+        maxLoanToShareRatio: maxLoanToShareRatio.trim() || null,
+        maxRepaymentMonths: Number(maxRepaymentMonths) || 24,
+        blockIfArrears,
+        blockIfExistingLoan,
       });
       await loadData();
       setFeedback('Loan configuration saved.');
@@ -201,9 +252,11 @@ export function SavingsLendingPanel({
         requestedAmount: reqAmount.trim(),
         purpose: reqPurpose.trim(),
         repaymentMonths: Number(reqMonths) || 6,
+        supportingInfo: reqSupport.trim() || undefined,
       });
       setReqAmount('');
       setReqPurpose('');
+      setReqSupport('');
       await loadData();
       setFeedback('Loan application submitted (awaiting approval).');
     } catch (err) {
@@ -322,6 +375,34 @@ export function SavingsLendingPanel({
             <dt>Allocation Rule</dt>
             <dd>{loanConfig?.repaymentAllocation ?? 'INTEREST_FIRST'}</dd>
           </div>
+          {loanConfig?.fundingAccount && (
+            <div className="metric">
+              <dt>Loan Funding Source</dt>
+              <dd>{loanConfig.fundingAccount.name}</dd>
+            </div>
+          )}
+          {poolPosition && (
+            <>
+              <div className="metric">
+                <dt>Pool Cash Available</dt>
+                <dd>
+                  {currency} {poolPosition.cashAvailable}
+                </dd>
+              </div>
+              <div className="metric">
+                <dt>Pool Available for New Loans</dt>
+                <dd>
+                  {currency} {poolPosition.availableForNewLoans}
+                </dd>
+              </div>
+              <div className="metric">
+                <dt>Required Liquidity Reserve</dt>
+                <dd>
+                  {currency} {poolPosition.requiredReserves}
+                </dd>
+              </div>
+            </>
+          )}
         </dl>
       )}
 
@@ -419,6 +500,16 @@ export function SavingsLendingPanel({
               required
             />
           </div>
+          <div className="field">
+            <label htmlFor="loan-req-support">Supporting Information (Optional)</label>
+            <input
+              id="loan-req-support"
+              type="text"
+              value={reqSupport}
+              onChange={(e) => setReqSupport(e.target.value)}
+              placeholder="Repayment plan or collateral notes"
+            />
+          </div>
           <button type="submit" className="btn btn-sm" disabled={submittingLoanApp}>
             {submittingLoanApp ? 'Submitting…' : 'Submit Loan Application'}
           </button>
@@ -458,8 +549,23 @@ export function SavingsLendingPanel({
           </form>
 
           <form className="form-stack subcard" onSubmit={handleSaveLoanConfig}>
-            <h3 className="card-title">Loan Interest &amp; Allocation Settings</h3>
+            <h3 className="card-title">Loan Interest, Funding Source &amp; Eligibility Policy</h3>
             <div className="form-grid">
+              <div className="field">
+                <label htmlFor="lc-funding">Loan Funding Source (Share-Based Savings Pool)</label>
+                <select
+                  id="lc-funding"
+                  value={fundingAccountId}
+                  onChange={(e) => setFundingAccountId(e.target.value)}
+                >
+                  <option value="">Standalone (Savings &amp; Loans Own Cash)</option>
+                  {eligiblePools.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.currency})
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div className="field">
                 <label htmlFor="lc-rate">Monthly Interest Rate (%)</label>
                 <input
@@ -491,6 +597,65 @@ export function SavingsLendingPanel({
                   <option value="INTEREST_FIRST">Interest First</option>
                   <option value="PRINCIPAL_FIRST">Principal First</option>
                 </select>
+              </div>
+              <div className="field">
+                <label htmlFor="lc-min-shares">Minimum Shares Required</label>
+                <input
+                  id="lc-min-shares"
+                  type="number"
+                  min={0}
+                  value={minSharesRequired}
+                  onChange={(e) => setMinSharesRequired(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="lc-max-amt">Maximum Loan Amount ({currency})</label>
+                <input
+                  id="lc-max-amt"
+                  type="text"
+                  value={maxLoanAmount}
+                  onChange={(e) => setMaxLoanAmount(e.target.value)}
+                  placeholder="Optional cap"
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="lc-ratio">Max Loan-to-Share Ratio (e.g. 3.0)</label>
+                <input
+                  id="lc-ratio"
+                  type="text"
+                  value={maxLoanToShareRatio}
+                  onChange={(e) => setMaxLoanToShareRatio(e.target.value)}
+                  placeholder="Optional multiplier"
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="lc-max-months">Max Repayment Months</label>
+                <input
+                  id="lc-max-months"
+                  type="number"
+                  min={1}
+                  max={120}
+                  value={maxRepaymentMonths}
+                  onChange={(e) => setMaxRepaymentMonths(e.target.value)}
+                />
+              </div>
+              <div className="field" style={{ justifyContent: 'center' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <input
+                    type="checkbox"
+                    checked={blockIfArrears}
+                    onChange={(e) => setBlockIfArrears(e.target.checked)}
+                  />
+                  <span>Block if Member Has Contribution Arrears</span>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <input
+                    type="checkbox"
+                    checked={blockIfExistingLoan}
+                    onChange={(e) => setBlockIfExistingLoan(e.target.checked)}
+                  />
+                  <span>Block if Member Has Active Loan</span>
+                </label>
               </div>
             </div>
             <div>

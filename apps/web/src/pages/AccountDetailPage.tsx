@@ -207,9 +207,11 @@ export function AccountDetailPage() {
             savingsLendingApi.getSavings(accountId).catch(() => null),
             savingsLendingApi.getLoanConfig(accountId).catch(() => null),
             savingsLendingApi.listLoans(accountId).catch(() => []),
-          ]).then(([savings, loanConfig, loans]) =>
-            setProductOverview({ savings, loanConfig, loans }),
-          ),
+          ]).then(([savings, loanCfgResp, loans]) => {
+            const loanConfig =
+              loanCfgResp && 'configuration' in loanCfgResp ? loanCfgResp.configuration : loanCfgResp;
+            setProductOverview({ savings, loanConfig, loans });
+          }),
         );
       } else if (acctData.accountType === 'WELFARE_EMERGENCY') {
         extraCalls.push(

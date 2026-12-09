@@ -7,8 +7,16 @@ import type {
   GroupMember,
   GroupSummary,
   MembershipRequestItem,
+  OfficialPosition,
   RoleSummary,
 } from '../types/api';
+
+const OFFICIAL_POSITION_LABELS: Record<OfficialPosition, string> = {
+  CHAIRPERSON: 'Chairperson',
+  TREASURER: 'Treasurer',
+  SECRETARY: 'Secretary',
+  AUDITOR: 'Auditor',
+};
 
 export function GroupDetailPage() {
   const { groupId } = useParams<{ groupId: string }>();
@@ -138,6 +146,20 @@ export function GroupDetailPage() {
       setFeedback('Member role updated.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to change member role.');
+    }
+  }
+
+  async function handlePositionChange(memberId: string, rawValue: string) {
+    if (!groupId) return;
+    setError(null);
+    setFeedback(null);
+    const officialPosition = rawValue ? (rawValue as OfficialPosition) : null;
+    try {
+      await groupsApi.updateMemberPosition(groupId, memberId, officialPosition);
+      await Promise.all([loadAll(), refreshGroups(groupId)]);
+      setFeedback('Official position updated without altering ownership or membership.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update official position.');
     }
   }
 
@@ -280,6 +302,13 @@ export function GroupDetailPage() {
             <p className="card-subtitle">
               Status: <strong>{group.status}</strong> · Currency: <strong>{group.currency}</strong>{' '}
               · Your Role: <strong>{group.currentUserRole.name}</strong>
+              {group.officialPosition && (
+                <>
+                  {' '}
+                  · Official Position:{' '}
+                  <strong>{OFFICIAL_POSITION_LABELS[group.officialPosition]}</strong>
+                </>
+              )}
             </p>
           </div>
           <div className="action-row">
@@ -349,7 +378,8 @@ export function GroupDetailPage() {
               <tr>
                 <th>Member</th>
                 <th>Contact</th>
-                <th>Role</th>
+                <th>Role &amp; Ownership</th>
+                <th>Official Position</th>
                 <th>Status</th>
                 {(canManageRoles || canManageMembers) && <th>Actions</th>}
               </tr>
@@ -357,10 +387,19 @@ export function GroupDetailPage() {
             <tbody>
               {members.map((member) => {
                 const isSelf = member.userId === user?.id;
+                const memberIsOwner = member.isOwner ?? member.role.code === 'OWNER';
+                const canEditPosition =
+                  canManageRoles && member.status === 'ACTIVE' && (!memberIsOwner || isOwner);
                 return (
                   <tr key={member.id}>
                     <td>
                       <strong>{member.user.fullName}</strong>
+                      {memberIsOwner && <span className="pill">Owner</span>}
+                      {member.officialPosition && (
+                        <span className="pill">
+                          {OFFICIAL_POSITION_LABELS[member.officialPosition]}
+                        </span>
+                      )}
                       {isSelf && <span className="pill">You</span>}
                     </td>
                     <td>{member.user.email}</td>
@@ -370,7 +409,7 @@ export function GroupDetailPage() {
                           aria-label={`Role for ${member.user.fullName}`}
                           value={member.role.code}
                           onChange={(e) => void handleRoleChange(member.id, e.target.value)}
-                          disabled={member.role.code === 'OWNER' && !isOwner}
+                          disabled={memberIsOwner && !isOwner}
                         >
                           {roles.map((r) => (
                             <option
@@ -384,6 +423,27 @@ export function GroupDetailPage() {
                         </select>
                       ) : (
                         <span className="pill">{member.role.name}</span>
+                      )}
+                    </td>
+                    <td>
+                      {canEditPosition ? (
+                        <select
+                          aria-label={`Official position for ${member.user.fullName}`}
+                          value={member.officialPosition ?? ''}
+                          onChange={(e) => void handlePositionChange(member.id, e.target.value)}
+                        >
+                          <option value="">None</option>
+                          <option value="CHAIRPERSON">Chairperson</option>
+                          <option value="TREASURER">Treasurer</option>
+                          <option value="SECRETARY">Secretary</option>
+                          <option value="AUDITOR">Auditor</option>
+                        </select>
+                      ) : member.officialPosition ? (
+                        <span className="pill">
+                          {OFFICIAL_POSITION_LABELS[member.officialPosition]}
+                        </span>
+                      ) : (
+                        '—'
                       )}
                     </td>
                     <td>{member.status}</td>

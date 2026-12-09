@@ -5,7 +5,10 @@ import type {
   AccountType,
   AuditLogItem,
   AuthResponse,
+  ContributionArrangementItem,
   ContributionItem,
+  ContributionObligationItem,
+  ContributionPaymentItem,
   ContributionVisibility,
   DistributionItem,
   ExpenseApprovalRule,
@@ -19,13 +22,17 @@ import type {
   GroupInvitation,
   GroupMember,
   GroupSummary,
+  InvestmentPeriodItem,
   LedgerAccountItem,
   LoanApplicationItem,
+  LoanConfigResponse,
   LoanConfigurationItem,
   LoanItem,
   MembershipRequestItem,
   NotificationItem,
   NotificationListResponse,
+  ObligationPenaltyItem,
+  OfficialPosition,
   PledgeItem,
   ReconciliationPolicy,
   ReconciliationSessionDetail,
@@ -285,6 +292,16 @@ export const groupsApi = {
     return apiRequest<GroupMember>(`/groups/${groupId}/members/${memberId}/role`, {
       method: 'PATCH',
       body: JSON.stringify({ roleCode }),
+    });
+  },
+  updateMemberPosition(
+    groupId: string,
+    memberId: string,
+    officialPosition: OfficialPosition | null,
+  ): Promise<GroupMember> {
+    return apiRequest<GroupMember>(`/groups/${groupId}/members/${memberId}/position`, {
+      method: 'PATCH',
+      body: JSON.stringify({ officialPosition }),
     });
   },
   transferOwnership(
@@ -649,16 +666,40 @@ export const sharesApi = {
   },
   upsertConfiguration(
     accountId: string,
-    payload: {
-      shareValue: string;
-      minShares?: number;
-      maxShares?: number | null;
-      allowTransfer?: boolean;
-      allowRedemption?: boolean;
-    },
+    payload: Record<string, unknown>,
   ): Promise<unknown> {
     return apiRequest(`/accounts/${accountId}/shares/configuration`, {
       method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+  listPeriods(accountId: string): Promise<InvestmentPeriodItem[]> {
+    return apiRequest<InvestmentPeriodItem[]>(`/accounts/${accountId}/shares/periods`, {
+      method: 'GET',
+    });
+  },
+  createPeriod(
+    accountId: string,
+    payload: {
+      name: string;
+      durationType?: string;
+      startDate: string;
+      endDate?: string;
+      distributionMethod?: string;
+    },
+  ): Promise<InvestmentPeriodItem> {
+    return apiRequest<InvestmentPeriodItem>(`/accounts/${accountId}/shares/periods`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updatePeriod(
+    accountId: string,
+    periodId: string,
+    payload: { status?: string; distributionMethod?: string },
+  ): Promise<InvestmentPeriodItem> {
+    return apiRequest<InvestmentPeriodItem>(`/accounts/${accountId}/shares/periods/${periodId}`, {
+      method: 'PATCH',
       body: JSON.stringify(payload),
     });
   },
@@ -674,7 +715,11 @@ export const sharesApi = {
       shares: string;
       paymentMethod: string;
       paymentReference?: string;
+      transactionDate?: string;
       reason?: string;
+      notes?: string;
+      isBackdated?: boolean;
+      backdateReason?: string;
       idempotencyKey?: string;
     },
   ): Promise<ShareTransactionItem> {
@@ -682,6 +727,16 @@ export const sharesApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  },
+  reviewTransaction(
+    accountId: string,
+    shareTxId: string,
+    payload: { decision: 'APPROVED' | 'REJECTED'; reason?: string; idempotencyKey?: string },
+  ): Promise<ShareTransactionItem> {
+    return apiRequest<ShareTransactionItem>(
+      `/accounts/${accountId}/shares/transactions/${shareTxId}/review`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    );
   },
   redeem(
     accountId: string,
@@ -691,6 +746,7 @@ export const sharesApi = {
       paymentMethod: string;
       paymentReference?: string;
       reason: string;
+      requestOnly?: boolean;
       idempotencyKey?: string;
     },
   ): Promise<ShareTransactionItem> {
@@ -699,6 +755,16 @@ export const sharesApi = {
       body: JSON.stringify(payload),
     });
   },
+  completeRedemption(
+    accountId: string,
+    shareTxId: string,
+    payload: { paymentMethod: string; paymentReference?: string; idempotencyKey?: string },
+  ): Promise<ShareTransactionItem> {
+    return apiRequest<ShareTransactionItem>(
+      `/accounts/${accountId}/shares/redemptions/${shareTxId}/complete`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    );
+  },
   transfer(
     accountId: string,
     payload: {
@@ -706,10 +772,101 @@ export const sharesApi = {
       toUserId: string;
       shares: string;
       reason: string;
+      requestOnly?: boolean;
       idempotencyKey?: string;
     },
   ): Promise<unknown> {
     return apiRequest(`/accounts/${accountId}/shares/transfer`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  listArrangements(accountId: string): Promise<ContributionArrangementItem[]> {
+    return apiRequest<ContributionArrangementItem[]>(
+      `/accounts/${accountId}/shares/arrangements`,
+      { method: 'GET' },
+    );
+  },
+  upsertArrangement(
+    accountId: string,
+    payload: Record<string, unknown>,
+  ): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/shares/arrangements`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  listObligations(accountId: string, userId?: string): Promise<ContributionObligationItem[]> {
+    const qs = userId ? `?userId=${encodeURIComponent(userId)}` : '';
+    return apiRequest<ContributionObligationItem[]>(
+      `/accounts/${accountId}/shares/obligations${qs}`,
+      { method: 'GET' },
+    );
+  },
+  listPayments(accountId: string): Promise<ContributionPaymentItem[]> {
+    return apiRequest<ContributionPaymentItem[]>(`/accounts/${accountId}/shares/payments`, {
+      method: 'GET',
+    });
+  },
+  recordPayment(
+    accountId: string,
+    payload: Record<string, unknown>,
+  ): Promise<ContributionPaymentItem> {
+    return apiRequest<ContributionPaymentItem>(`/accounts/${accountId}/shares/payments`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  verifyPayment(
+    accountId: string,
+    paymentId: string,
+    payload: { decision: 'VERIFIED' | 'DISPUTED'; notes?: string },
+  ): Promise<ContributionPaymentItem> {
+    return apiRequest<ContributionPaymentItem>(
+      `/accounts/${accountId}/shares/payments/${paymentId}/verify`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    );
+  },
+  listPenalties(accountId: string): Promise<ObligationPenaltyItem[]> {
+    return apiRequest<ObligationPenaltyItem[]>(`/accounts/${accountId}/shares/penalties`, {
+      method: 'GET',
+    });
+  },
+  assessPenalties(accountId: string): Promise<{ assessedCount: number }> {
+    return apiRequest(`/accounts/${accountId}/shares/penalties/assess`, { method: 'POST' });
+  },
+  waivePenalty(
+    accountId: string,
+    penaltyId: string,
+    reason: string,
+  ): Promise<ObligationPenaltyItem> {
+    return apiRequest<ObligationPenaltyItem>(
+      `/accounts/${accountId}/shares/penalties/${penaltyId}/waive`,
+      { method: 'POST', body: JSON.stringify({ reason }) },
+    );
+  },
+  disputePenalty(
+    accountId: string,
+    penaltyId: string,
+    reason: string,
+  ): Promise<ObligationPenaltyItem> {
+    return apiRequest<ObligationPenaltyItem>(
+      `/accounts/${accountId}/shares/penalties/${penaltyId}/dispute`,
+      { method: 'POST', body: JSON.stringify({ reason }) },
+    );
+  },
+  recordIncomeOrExpense(
+    accountId: string,
+    payload: {
+      amount: string;
+      kind: 'INCOME' | 'EXPENSE';
+      description: string;
+      paymentMethod: string;
+      paymentReference?: string;
+      idempotencyKey?: string;
+    },
+  ): Promise<unknown> {
+    return apiRequest(`/accounts/${accountId}/shares/income-expenses`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -721,7 +878,15 @@ export const sharesApi = {
   },
   createDistribution(
     accountId: string,
-    payload: { totalIncome: string; totalExpenses: string; distributedAmount: string },
+    payload: {
+      investmentPeriodId?: string;
+      allocationMethod?: string;
+      totalIncome?: string;
+      totalExpenses?: string;
+      requiredReserves?: string;
+      otherLiabilities?: string;
+      distributedAmount?: string;
+    },
   ): Promise<DistributionItem> {
     return apiRequest<DistributionItem>(`/accounts/${accountId}/shares/distributions`, {
       method: 'POST',
@@ -731,12 +896,31 @@ export const sharesApi = {
   approveDistribution(
     accountId: string,
     distributionId: string,
-    payload: { paymentMethod: string; paymentReference?: string },
+    payload: {
+      paymentMethod?: string;
+      paymentReference?: string;
+      approveOnly?: boolean;
+      idempotencyKey?: string;
+    },
   ): Promise<DistributionItem> {
     return apiRequest<DistributionItem>(
       `/accounts/${accountId}/shares/distributions/${distributionId}/approve`,
       { method: 'POST', body: JSON.stringify(payload) },
     );
+  },
+  paySettlementAllocation(
+    accountId: string,
+    distributionId: string,
+    allocationId: string,
+    payload: { paymentMethod: string; paymentReference?: string; idempotencyKey?: string },
+  ): Promise<unknown> {
+    return apiRequest(
+      `/accounts/${accountId}/shares/distributions/${distributionId}/allocations/${allocationId}/pay`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    );
+  },
+  exportRegisterCsvUrl(accountId: string): string {
+    return `${getApiBaseUrl()}/accounts/${accountId}/shares/export/csv`;
   },
 };
 
@@ -783,19 +967,15 @@ export const savingsLendingApi = {
       body: JSON.stringify(payload),
     });
   },
-  getLoanConfig(accountId: string): Promise<LoanConfigurationItem | null> {
-    return apiRequest<LoanConfigurationItem | null>(`/accounts/${accountId}/loans/configuration`, {
-      method: 'GET',
-    });
+  getLoanConfig(accountId: string): Promise<LoanConfigResponse | LoanConfigurationItem | null> {
+    return apiRequest<LoanConfigResponse | LoanConfigurationItem | null>(
+      `/accounts/${accountId}/loans/configuration`,
+      { method: 'GET' },
+    );
   },
   upsertLoanConfig(
     accountId: string,
-    payload: {
-      monthlyInterestRate: string;
-      interestMethod?: string;
-      repaymentAllocation?: string;
-      allowPartialRepayment?: boolean;
-    },
+    payload: Record<string, unknown>,
   ): Promise<LoanConfigurationItem> {
     return apiRequest<LoanConfigurationItem>(`/accounts/${accountId}/loans/configuration`, {
       method: 'PUT',
@@ -809,17 +989,29 @@ export const savingsLendingApi = {
   },
   createApplication(
     accountId: string,
-    payload: { requestedAmount: string; purpose: string; repaymentMonths: number },
+    payload: {
+      requestedAmount: string;
+      purpose: string;
+      repaymentMonths: number;
+      supportingInfo?: string;
+      guarantorUserIds?: string[];
+    },
   ): Promise<LoanApplicationItem> {
     return apiRequest<LoanApplicationItem>(`/accounts/${accountId}/loans/applications`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
   },
+  withdrawApplication(accountId: string, applicationId: string): Promise<LoanApplicationItem> {
+    return apiRequest<LoanApplicationItem>(
+      `/accounts/${accountId}/loans/applications/${applicationId}/withdraw`,
+      { method: 'POST' },
+    );
+  },
   reviewApplication(
     accountId: string,
     applicationId: string,
-    payload: { decision: 'APPROVED' | 'REJECTED'; reviewNotes?: string },
+    payload: { decision: 'APPROVED' | 'REJECTED' | 'MORE_INFO_REQUIRED'; reviewNotes?: string },
   ): Promise<unknown> {
     return apiRequest(`/accounts/${accountId}/loans/applications/${applicationId}/review`, {
       method: 'POST',

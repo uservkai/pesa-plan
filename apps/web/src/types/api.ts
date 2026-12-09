@@ -18,6 +18,8 @@ export interface RoleSummary {
   permissions?: string[];
 }
 
+export type OfficialPosition = 'CHAIRPERSON' | 'TREASURER' | 'SECRETARY' | 'AUDITOR';
+
 export interface GroupSummary {
   id: string;
   name: string;
@@ -33,6 +35,8 @@ export interface GroupSummary {
   createdAt: string;
   memberCount: number;
   currentUserRole: RoleSummary;
+  officialPosition?: OfficialPosition | null;
+  isOwner?: boolean;
   permissions: string[];
 }
 
@@ -42,6 +46,8 @@ export interface GroupMember {
   userId: string;
   status: string;
   joinedAt: string | null;
+  officialPosition?: OfficialPosition | null;
+  isOwner?: boolean;
   user: {
     id: string;
     fullName: string;
@@ -352,22 +358,78 @@ export interface ExpenseItem {
   } | null;
 }
 
+export interface ShareConfigurationItem {
+  id: string;
+  shareValue: string;
+  minShares: number;
+  maxShares: number | null;
+  allowMemberSelfPurchase?: boolean;
+  requirePurchaseApproval?: boolean;
+  investmentPeriodDuration?: string;
+  contributionAmount?: string | null;
+  contributionFrequency: string;
+  contributionDueDay?: number | null;
+  contributionCustomIntervalDays?: number | null;
+  contributionGraceDays?: number;
+  allowMemberPaymentSubmission?: boolean;
+  requirePaymentVerification?: boolean;
+  penaltiesEnabled?: boolean;
+  penaltyType?: 'FIXED' | 'PERCENTAGE';
+  penaltyAmount?: string;
+  penaltyRecurring?: boolean;
+  penaltyMaxCap?: string | null;
+  penaltyOnPartialPayment?: boolean;
+  penaltyCompounding?: boolean;
+  allowTransfer: boolean;
+  allowRedemption: boolean;
+  minHoldingPeriodDays?: number;
+  redemptionNoticeDays?: number;
+  allowPartialRedemption?: boolean;
+  distributionMethod: string;
+  liquidityReservePercent?: string;
+  minLiquidityReserve?: string;
+  maxLendingPercent?: string;
+  maxIndividualLoan?: string | null;
+  totalLendingExposureLimit?: string | null;
+  offsetPrincipal?: boolean;
+  offsetInterest?: boolean;
+  offsetPenalties?: boolean;
+  requireOffsetApproval?: boolean;
+}
+
+export interface InvestmentPeriodItem {
+  id: string;
+  name: string;
+  durationType: string;
+  startDate: string;
+  endDate: string;
+  status: 'UPCOMING' | 'ACTIVE' | 'CLOSED' | 'SETTLED';
+  distributionMethod: string;
+}
+
+export interface SharePoolPosition {
+  totalPoolPosition: string;
+  cashAvailable: string;
+  outstandingLoanPrincipal: string;
+  outstandingLoanInterest: string;
+  outstandingLoanPenalties: string;
+  pendingDisbursements: string;
+  requiredReserves: string;
+  availableForNewLoans: string;
+  maxIndividualLoan: string | null;
+}
+
 export interface ShareSummary {
   financialAccountId: string;
   currency: string;
-  configuration: {
-    id: string;
-    shareValue: string;
-    minShares: number;
-    maxShares: number | null;
-    contributionFrequency: string;
-    allowTransfer: boolean;
-    allowRedemption: boolean;
-    distributionMethod: string;
-  } | null;
+  configuration: ShareConfigurationItem | null;
+  activePeriod?: InvestmentPeriodItem | null;
+  periods?: InvestmentPeriodItem[];
   totalShares: string;
   totalShareValue: string;
+  totalCapitalContributed?: string;
   recordedBalance: string;
+  poolPosition?: SharePoolPosition;
   myShares: string;
   myShareValue: string;
   shareholdings: Array<{
@@ -375,36 +437,151 @@ export interface ShareSummary {
     userId: string;
     totalShares: string;
     totalValue: string;
+    capitalContributed?: string;
+    unappliedCredit?: string;
+    membershipDate?: string | null;
+    initialPurchaseDate?: string | null;
+    commitmentStartDate?: string | null;
+    lastPaymentDate?: string | null;
+    membershipStatus?: string;
     user: { id: string; fullName: string; email: string };
+    obligationsSummary?: {
+      totalObligations: string;
+      amountPaid: string;
+      outstandingObligations: string;
+      arrears: string;
+      penaltiesAssessed: string;
+      penaltiesCollected: string;
+      amountPaidInAdvance: string;
+      linkedLoanBalance: string;
+    };
   }>;
 }
 
 export interface ShareTransactionItem {
   id: string;
   type: string;
+  status?: string;
   shares: string;
   sharePrice: string;
   totalAmount: string;
+  paymentMethod?: string | null;
+  paymentReference?: string | null;
+  transactionDate?: string | null;
   reason: string | null;
+  notes?: string | null;
   createdAt: string;
   user: { id: string; fullName: string; email: string };
+  targetUser?: { id: string; fullName: string; email: string } | null;
+  recordedBy?: { id: string; fullName: string } | null;
+  approvedBy?: { id: string; fullName: string } | null;
   transaction: { id: string; transactionNumber: string; status: string } | null;
+}
+
+export interface ContributionArrangementItem {
+  id: string;
+  userId: string;
+  expectedAmount: string;
+  frequency: string;
+  dueDay: number;
+  graceDays: number;
+  effectiveStartDate: string;
+  endDate: string | null;
+  isPaused: boolean;
+  isBackdated: boolean;
+  backdateReason: string | null;
+  changeReason: string | null;
+  status: string;
+  user?: { id: string; fullName: string; email: string };
+  investmentPeriod?: { id: string; name: string } | null;
+}
+
+export interface ContributionObligationItem {
+  id: string;
+  userId: string;
+  periodIndex: number;
+  periodLabel: string;
+  dueDate: string;
+  effectiveDueDate: string;
+  graceEndDate: string;
+  expectedAmount: string;
+  paidAmount: string;
+  penaltyAssessed: string;
+  penaltyPaid: string;
+  penaltyWaived: string;
+  status: string;
+  isPrepaid: boolean;
+  user?: { id: string; fullName: string; email: string };
+}
+
+export interface ContributionPaymentItem {
+  id: string;
+  userId: string;
+  amount: string;
+  unallocatedCredit: string;
+  paymentMethod: string;
+  paymentReference: string | null;
+  actualPaymentDate: string;
+  verificationStatus: string;
+  isPrepayment: boolean;
+  notes: string | null;
+  user?: { id: string; fullName: string; email: string };
+  allocations?: Array<{
+    id: string;
+    allocatedAmount: string;
+    allocatedToPenalty: string;
+    obligation: { id: string; periodLabel: string; dueDate: string; status: string };
+  }>;
+}
+
+export interface ObligationPenaltyItem {
+  id: string;
+  userId: string;
+  obligationId: string;
+  amount: string;
+  collectedAmount: string;
+  waivedAmount: string;
+  status: string;
+  assessedAt: string;
+  disputeReason: string | null;
+  waiveReason: string | null;
+  user?: { id: string; fullName: string; email: string };
+  obligation?: { id: string; periodLabel: string; dueDate: string };
 }
 
 export interface DistributionItem {
   id: string;
   totalIncome: string;
   totalExpenses: string;
+  interestIncomeReceived?: string;
+  penaltiesCollected?: string;
+  otherIncome?: string;
+  outstandingLoanPrincipal?: string;
+  requiredReserves?: string;
+  otherLiabilities?: string;
   distributableSurplus: string;
   distributedAmount: string;
+  totalLoanOffsets?: string;
+  netPayableAmount?: string;
   allocationMethod: string;
   status: string;
   createdAt: string;
+  investmentPeriod?: { id: string; name: string } | null;
   allocations: Array<{
     id: string;
     userId: string;
     eligibleShares: string;
+    shareMonths?: string;
+    grossEntitlement?: string;
     amount: string;
+    loanId?: string | null;
+    loanOffsetPrincipal?: string;
+    loanOffsetInterest?: string;
+    loanOffsetPenalties?: string;
+    totalLoanOffset?: string;
+    netPayable?: string;
+    paidAmount?: string;
+    paymentStatus?: string;
     user: { id: string; fullName: string; email: string };
   }>;
 }
@@ -436,11 +613,35 @@ export interface SavingsSummary {
 
 export interface LoanConfigurationItem {
   id: string;
+  fundingAccountId?: string | null;
+  fundingAccount?: {
+    id: string;
+    name: string;
+    accountType: string;
+    status: string;
+    currency: string;
+  } | null;
   monthlyInterestRate: string;
   interestMethod: 'DECLINING_PRINCIPAL_SIMPLE' | 'FLAT_RATE';
   repaymentAllocation: 'INTEREST_FIRST' | 'PRINCIPAL_FIRST';
   allowPartialRepayment: boolean;
   roundingDecimals: number;
+  minMembershipDays?: number;
+  minSharesRequired?: number;
+  minContributionAmount?: string;
+  maxLoanAmount?: string | null;
+  maxLoanToShareRatio?: string | null;
+  maxRepaymentMonths?: number;
+  requireGuarantors?: boolean;
+  minGuarantors?: number;
+  blockIfArrears?: boolean;
+  blockIfExistingLoan?: boolean;
+}
+
+export interface LoanConfigResponse {
+  configuration: LoanConfigurationItem | null;
+  eligibleFundingAccounts: Array<{ id: string; name: string; currency: string; status: string }>;
+  poolPosition: SharePoolPosition | null;
 }
 
 export interface LoanApplicationItem {
@@ -449,7 +650,8 @@ export interface LoanApplicationItem {
   requestedAmount: string;
   purpose: string;
   repaymentMonths: number;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
+  supportingInfo?: string | null;
+  status: 'PENDING' | 'MORE_INFO_REQUIRED' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN' | 'CANCELLED';
   reviewNotes: string | null;
   appliedAt: string;
   applicant: { id: string; fullName: string; email: string };
@@ -458,6 +660,7 @@ export interface LoanApplicationItem {
 
 export interface LoanItem {
   id: string;
+  fundingAccountId?: string | null;
   borrowerUserId: string;
   principalAmount: string;
   interestRate: string;
@@ -465,6 +668,7 @@ export interface LoanItem {
   repaymentAllocation: string;
   outstandingPrincipal: string;
   outstandingInterest: string;
+  outstandingPenalties?: string;
   status: string;
   disbursedAt: string | null;
   dueDate: string | null;
@@ -485,6 +689,7 @@ export interface LoanItem {
     totalAmount: string;
     allocatedToInterest: string;
     allocatedToPrincipal: string;
+    allocatedToPenalties?: string;
     repaidAt: string;
   }>;
 }
