@@ -35,6 +35,13 @@ enum RoleScope {
   ACCOUNT
 }
 
+enum OfficialPosition {
+  CHAIRPERSON
+  TREASURER
+  SECRETARY
+  AUDITOR
+}
+
 enum GroupMembershipStatus {
   PENDING_INVITATION
   PENDING_APPROVAL
@@ -166,9 +173,29 @@ enum ContributorType {
 
 enum ContributionFrequency {
   WEEKLY
+  FORTNIGHTLY
   MONTHLY
   QUARTERLY
+  HALF_YEARLY
+  ANNUALLY
+  CUSTOM
   AD_HOC
+}
+
+enum InvestmentPeriodDuration {
+  WEEKLY
+  MONTHLY
+  QUARTERLY
+  HALF_YEARLY
+  ANNUALLY
+  CUSTOM
+}
+
+enum InvestmentPeriodStatus {
+  UPCOMING
+  ACTIVE
+  CLOSED
+  SETTLED
 }
 
 enum ShareTransactionType {
@@ -180,8 +207,55 @@ enum ShareTransactionType {
   ADJUSTMENT
 }
 
+enum ShareTransactionStatus {
+  PENDING_VERIFICATION
+  APPROVED
+  REJECTED
+  COMPLETED
+}
+
+enum ShareMembershipStatus {
+  ACTIVE
+  SUSPENDED
+  EXITED
+  DECEASED
+}
+
+enum ArrangementStatus {
+  UPCOMING
+  ACTIVE
+  PAUSED
+  SUPERSEDED
+  ENDED
+}
+
+enum ObligationStatus {
+  UPCOMING
+  DUE
+  PARTIAL
+  PAID
+  PAID_IN_ADVANCE
+  OVERDUE
+  WAIVED
+}
+
+enum PenaltyType {
+  FIXED
+  PERCENTAGE
+}
+
+enum PenaltyStatus {
+  ASSESSED
+  PARTIAL
+  COLLECTED
+  WAIVED
+  DISPUTED
+}
+
 enum DistributionMethod {
+  TIME_WEIGHTED_SHARES
   PROPORTIONAL_SHARES
+  EQUAL
   AVERAGE_SHARES
   CUSTOM
 }
@@ -192,6 +266,12 @@ enum DistributionStatus {
   APPROVED
   DISTRIBUTED
   CANCELLED
+}
+
+enum SettlementPaymentStatus {
+  PENDING
+  OFFSET_FULL
+  PAID
 }
 
 enum SavingsRecordType {
@@ -211,8 +291,10 @@ enum RepaymentAllocationMethod {
 
 enum LoanApplicationStatus {
   PENDING
+  MORE_INFO_REQUIRED
   APPROVED
   REJECTED
+  WITHDRAWN
   CANCELLED
 }
 
@@ -258,6 +340,12 @@ enum ApprovableEntityType {
   WELFARE_REQUEST
   ACCOUNT_CLOSURE
   TRANSACTION_REVERSAL
+  SHARE_PURCHASE
+  SHARE_REDEMPTION
+  SHARE_TRANSFER
+  OBLIGATION_CHANGE
+  PENALTY_WAIVER
+  SETTLEMENT
 }
 
 enum ApprovalRequestStatus {
@@ -376,6 +464,17 @@ model User {
   shareTransactions          ShareTransaction[]       @relation("ShareHolder")
   targetedShareTransfers     ShareTransaction[]       @relation("ShareTransferTarget")
   recordedShareTransactions  ShareTransaction[]       @relation("ShareTransactionRecorder")
+  approvedShareTransactions  ShareTransaction[]       @relation("ShareTransactionApprover")
+  backdatedShareTransactions ShareTransaction[]       @relation("ShareBackdateAuthorizer")
+  contributionArrangements   ContributionArrangement[] @relation("ArrangementMember")
+  changedArrangements        ContributionArrangement[] @relation("ArrangementChanger")
+  authorizedArrangements     ContributionArrangement[] @relation("ArrangementBackdateAuthorizer")
+  contributionObligations    ContributionObligation[]
+  contributionPayments       ContributionPayment[]    @relation("SharePaymentMember")
+  recordedSharePayments      ContributionPayment[]    @relation("SharePaymentRecorder")
+  verifiedSharePayments      ContributionPayment[]    @relation("SharePaymentVerifier")
+  obligationPenalties        ObligationPenalty[]      @relation("PenaltyMember")
+  waivedPenalties            ObligationPenalty[]      @relation("PenaltyWaiver")
   createdDistributions       Distribution[]           @relation("DistributionCreator")
   approvedDistributions      Distribution[]           @relation("DistributionApprover")
   distributionAllocations    DistributionAllocation[]
@@ -505,11 +604,12 @@ model RolePermission {
 }
 
 model GroupMembership {
-  id        String                @id @default(uuid()) @db.Uuid
-  groupId   String                @db.Uuid
-  userId    String                @db.Uuid
-  roleId    String                @db.Uuid
-  status    GroupMembershipStatus @default(ACTIVE)
+  id               String                @id @default(uuid()) @db.Uuid
+  groupId          String                @db.Uuid
+  userId           String                @db.Uuid
+  roleId           String                @db.Uuid
+  officialPosition OfficialPosition?
+  status           GroupMembershipStatus @default(ACTIVE)
   joinedAt  DateTime?             @db.Timestamptz(3)
   leftAt    DateTime?             @db.Timestamptz(3)
   createdAt DateTime              @default(now()) @db.Timestamptz(3)
@@ -606,14 +706,21 @@ model FinancialAccount {
   fundraisingCampaign    FundraisingCampaign?
   pledges                Pledge[]
   contributions          Contribution[]
-  shareConfiguration     ShareConfiguration?
-  memberShareholdings    MemberShareholding[]
-  shareTransactions      ShareTransaction[]
-  distributions          Distribution[]
-  savingsRecords         SavingsRecord[]
-  loanConfiguration      LoanConfiguration?
-  loanApplications       LoanApplication[]
-  loans                  Loan[]
+  shareConfiguration       ShareConfiguration?
+  investmentPeriods        InvestmentPeriod[]
+  memberShareholdings      MemberShareholding[]
+  shareTransactions        ShareTransaction[]
+  contributionArrangements ContributionArrangement[]
+  contributionObligations  ContributionObligation[]
+  contributionPayments     ContributionPayment[]
+  obligationPenalties      ObligationPenalty[]
+  distributions            Distribution[]
+  savingsRecords           SavingsRecord[]
+  loanConfiguration        LoanConfiguration?
+  fundedLoanConfigurations LoanConfiguration[]      @relation("LoanFundingAccount")
+  loanApplications         LoanApplication[]
+  loans                    Loan[]
+  fundedLoans              Loan[]                   @relation("LoanPoolFundingAccount")
   welfareRequests        WelfareRequest[]
   expenses               Expense[]
   approvalRules          ApprovalRule[]
@@ -754,7 +861,10 @@ model FinancialTransaction {
   shareTransaction       ShareTransaction?
   savingsRecord          SavingsRecord?
   loanDisbursement       Loan?                   @relation("LoanDisbursementTx")
-  loanRepayment          LoanRepayment?
+  poolLoanDisbursement   Loan?                   @relation("LoanPoolDisbursementTx")
+  loanRepayment          LoanRepayment?          @relation("LoanRepaymentTx")
+  poolLoanRepayment      LoanRepayment?          @relation("LoanPoolRepaymentTx")
+  contributionPayment    ContributionPayment?
   interestAssessment     InterestAssessment?     @relation("InterestAssessmentTx")
   expensePayment         Expense?                @relation("ExpensePaymentTx")
   distributionAllocation DistributionAllocation? @relation("DistributionAllocationTx")
@@ -911,28 +1021,87 @@ model Contribution {
 // ============================================================================
 
 model ShareConfiguration {
-  id                    String                @id @default(uuid()) @db.Uuid
-  financialAccountId    String                @unique @db.Uuid
-  shareValue            Decimal               @db.Decimal(19, 4)
-  minShares             Int                   @default(1)
-  maxShares             Int?
-  contributionFrequency ContributionFrequency @default(MONTHLY)
-  allowTransfer         Boolean               @default(false)
-  allowRedemption       Boolean               @default(false)
-  distributionMethod    DistributionMethod    @default(PROPORTIONAL_SHARES)
-  createdAt             DateTime              @default(now()) @db.Timestamptz(3)
-  updatedAt             DateTime              @updatedAt @db.Timestamptz(3)
+  id                           String                   @id @default(uuid()) @db.Uuid
+  financialAccountId           String                   @unique @db.Uuid
+  shareValue                   Decimal                  @db.Decimal(19, 4)
+  minShares                    Int                      @default(1)
+  maxShares                    Int?
+  allowMemberSelfPurchase      Boolean                  @default(false)
+  requirePurchaseApproval      Boolean                  @default(true)
+  investmentPeriodDuration     InvestmentPeriodDuration @default(ANNUALLY)
+  contributionAmount           Decimal?                 @db.Decimal(19, 4)
+  contributionFrequency        ContributionFrequency    @default(MONTHLY)
+  contributionDueDay           Int?                     @default(1)
+  contributionCustomIntervalDays Int?
+  contributionGraceDays        Int                      @default(5)
+  allowMemberPaymentSubmission Boolean                  @default(false)
+  requirePaymentVerification   Boolean                  @default(true)
+  penaltiesEnabled             Boolean                  @default(false)
+  penaltyType                  PenaltyType              @default(FIXED)
+  penaltyAmount                Decimal                  @default(0) @db.Decimal(19, 4)
+  penaltyRecurring             Boolean                  @default(false)
+  penaltyMaxCap                Decimal?                 @db.Decimal(19, 4)
+  penaltyOnPartialPayment      Boolean                  @default(true)
+  penaltyCompounding           Boolean                  @default(false)
+  allowTransfer                Boolean                  @default(false)
+  allowRedemption              Boolean                  @default(false)
+  minHoldingPeriodDays         Int                      @default(0)
+  redemptionNoticeDays         Int                      @default(0)
+  allowPartialRedemption       Boolean                  @default(true)
+  distributionMethod           DistributionMethod       @default(TIME_WEIGHTED_SHARES)
+  liquidityReservePercent      Decimal                  @default(10) @db.Decimal(5, 2)
+  minLiquidityReserve          Decimal                  @default(0) @db.Decimal(19, 4)
+  maxLendingPercent            Decimal                  @default(80) @db.Decimal(5, 2)
+  maxIndividualLoan            Decimal?                 @db.Decimal(19, 4)
+  totalLendingExposureLimit    Decimal?                 @db.Decimal(19, 4)
+  offsetPrincipal              Boolean                  @default(true)
+  offsetInterest               Boolean                  @default(true)
+  offsetPenalties              Boolean                  @default(true)
+  requireOffsetApproval        Boolean                  @default(true)
+  createdAt                    DateTime                 @default(now()) @db.Timestamptz(3)
+  updatedAt                    DateTime                 @updatedAt @db.Timestamptz(3)
 
   financialAccount FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Cascade)
 }
 
+model InvestmentPeriod {
+  id                 String                   @id @default(uuid()) @db.Uuid
+  financialAccountId String                   @db.Uuid
+  name               String                   @db.VarChar(160)
+  durationType       InvestmentPeriodDuration @default(ANNUALLY)
+  startDate          DateTime                 @db.Timestamptz(3)
+  endDate            DateTime                 @db.Timestamptz(3)
+  status             InvestmentPeriodStatus   @default(ACTIVE)
+  distributionMethod DistributionMethod       @default(TIME_WEIGHTED_SHARES)
+  settlementRules    Json?
+  closedAt           DateTime?                @db.Timestamptz(3)
+  settledAt          DateTime?                @db.Timestamptz(3)
+  createdAt          DateTime                 @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime                 @updatedAt @db.Timestamptz(3)
+
+  financialAccount FinancialAccount          @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  arrangements     ContributionArrangement[]
+  obligations      ContributionObligation[]
+  distributions    Distribution[]
+
+  @@index([financialAccountId, status])
+}
+
 model MemberShareholding {
-  id                 String   @id @default(uuid()) @db.Uuid
-  financialAccountId String   @db.Uuid
-  userId             String   @db.Uuid
-  totalShares        Decimal  @default(0) @db.Decimal(19, 4)
-  totalValue         Decimal  @default(0) @db.Decimal(19, 4)
-  updatedAt          DateTime @updatedAt @db.Timestamptz(3)
+  id                  String                @id @default(uuid()) @db.Uuid
+  financialAccountId  String                @db.Uuid
+  userId              String                @db.Uuid
+  totalShares         Decimal               @default(0) @db.Decimal(19, 4)
+  totalValue          Decimal               @default(0) @db.Decimal(19, 4)
+  capitalContributed  Decimal               @default(0) @db.Decimal(19, 4)
+  unappliedCredit     Decimal               @default(0) @db.Decimal(19, 4)
+  membershipDate      DateTime?             @db.Timestamptz(3)
+  initialPurchaseDate DateTime?             @db.Timestamptz(3)
+  commitmentStartDate DateTime?             @db.Timestamptz(3)
+  lastPaymentDate     DateTime?             @db.Timestamptz(3)
+  membershipStatus    ShareMembershipStatus @default(ACTIVE)
+  statusNotes         String?               @db.Text
+  updatedAt           DateTime              @updatedAt @db.Timestamptz(3)
 
   financialAccount FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
   user             User             @relation(fields: [userId], references: [id], onDelete: Restrict)
@@ -942,46 +1111,212 @@ model MemberShareholding {
 }
 
 model ShareTransaction {
-  id                 String               @id @default(uuid()) @db.Uuid
-  financialAccountId String               @db.Uuid
-  userId             String               @db.Uuid
-  targetUserId       String?              @db.Uuid
-  transactionId      String?              @unique @db.Uuid
-  type               ShareTransactionType
-  shares             Decimal              @db.Decimal(19, 4)
-  sharePrice         Decimal              @db.Decimal(19, 4)
-  totalAmount        Decimal              @db.Decimal(19, 4)
-  reason             String?              @db.Text
-  recordedById       String               @db.Uuid
-  createdAt          DateTime             @default(now()) @db.Timestamptz(3)
+  id                     String                 @id @default(uuid()) @db.Uuid
+  financialAccountId     String                 @db.Uuid
+  userId                 String                 @db.Uuid
+  targetUserId           String?                @db.Uuid
+  transactionId          String?                @unique @db.Uuid
+  type                   ShareTransactionType
+  status                 ShareTransactionStatus @default(COMPLETED)
+  shares                 Decimal                @db.Decimal(19, 4)
+  sharePrice             Decimal                @db.Decimal(19, 4)
+  totalAmount            Decimal                @db.Decimal(19, 4)
+  paymentMethod          PaymentMethod?
+  paymentReference       String?                @db.VarChar(160)
+  transactionDate        DateTime?              @db.Timestamptz(3)
+  reason                 String?                @db.Text
+  notes                  String?                @db.Text
+  recordedById           String                 @db.Uuid
+  approvedById           String?                @db.Uuid
+  approvedAt             DateTime?              @db.Timestamptz(3)
+  completedAt            DateTime?              @db.Timestamptz(3)
+  rejectionReason        String?                @db.Text
+  isBackdated            Boolean                @default(false)
+  backdateReason         String?                @db.Text
+  backdateAuthorizedById String?                @db.Uuid
+  createdAt              DateTime               @default(now()) @db.Timestamptz(3)
 
-  financialAccount FinancialAccount      @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
-  user             User                  @relation("ShareHolder", fields: [userId], references: [id], onDelete: Restrict)
-  targetUser       User?                 @relation("ShareTransferTarget", fields: [targetUserId], references: [id], onDelete: Restrict)
-  transaction      FinancialTransaction? @relation(fields: [transactionId], references: [id], onDelete: Restrict)
-  recordedBy       User                  @relation("ShareTransactionRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+  financialAccount     FinancialAccount      @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  user                 User                  @relation("ShareHolder", fields: [userId], references: [id], onDelete: Restrict)
+  targetUser           User?                 @relation("ShareTransferTarget", fields: [targetUserId], references: [id], onDelete: Restrict)
+  transaction          FinancialTransaction? @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  recordedBy           User                  @relation("ShareTransactionRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+  approvedBy           User?                 @relation("ShareTransactionApprover", fields: [approvedById], references: [id], onDelete: Restrict)
+  backdateAuthorizedBy User?                 @relation("ShareBackdateAuthorizer", fields: [backdateAuthorizedById], references: [id], onDelete: Restrict)
 
   @@index([financialAccountId, userId])
+  @@index([financialAccountId, status])
 }
 
-model Distribution {
+model ContributionArrangement {
+  id                     String                @id @default(uuid()) @db.Uuid
+  financialAccountId     String                @db.Uuid
+  userId                 String                @db.Uuid
+  investmentPeriodId     String?               @db.Uuid
+  expectedAmount         Decimal               @db.Decimal(19, 4)
+  frequency              ContributionFrequency @default(MONTHLY)
+  dueDay                 Int                   @default(1)
+  customIntervalDays     Int?
+  graceDays              Int                   @default(5)
+  effectiveStartDate     DateTime              @db.Timestamptz(3)
+  endDate                DateTime?             @db.Timestamptz(3)
+  isPaused               Boolean               @default(false)
+  isBackdated            Boolean               @default(false)
+  backdateReason         String?               @db.Text
+  authorizedById         String?               @db.Uuid
+  previousArrangementId  String?               @db.Uuid
+  changeReason           String?               @db.Text
+  changedById            String                @db.Uuid
+  status                 ArrangementStatus     @default(ACTIVE)
+  createdAt              DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt              DateTime              @updatedAt @db.Timestamptz(3)
+
+  financialAccount    FinancialAccount         @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  user                User                     @relation("ArrangementMember", fields: [userId], references: [id], onDelete: Restrict)
+  investmentPeriod    InvestmentPeriod?        @relation(fields: [investmentPeriodId], references: [id], onDelete: Restrict)
+  authorizedBy        User?                    @relation("ArrangementBackdateAuthorizer", fields: [authorizedById], references: [id], onDelete: Restrict)
+  changedBy           User                     @relation("ArrangementChanger", fields: [changedById], references: [id], onDelete: Restrict)
+  previousArrangement ContributionArrangement? @relation("ArrangementVersion", fields: [previousArrangementId], references: [id], onDelete: Restrict)
+  nextArrangements    ContributionArrangement[] @relation("ArrangementVersion")
+  obligations         ContributionObligation[]
+
+  @@index([financialAccountId, userId, status])
+}
+
+model ContributionObligation {
+  id                 String           @id @default(uuid()) @db.Uuid
+  financialAccountId String           @db.Uuid
+  arrangementId      String           @db.Uuid
+  investmentPeriodId String?          @db.Uuid
+  userId             String           @db.Uuid
+  periodIndex        Int
+  periodLabel        String           @db.VarChar(80)
+  dueDate            DateTime         @db.Timestamptz(3)
+  effectiveDueDate   DateTime         @db.Timestamptz(3)
+  graceEndDate       DateTime         @db.Timestamptz(3)
+  expectedAmount     Decimal          @db.Decimal(19, 4)
+  paidAmount         Decimal          @default(0) @db.Decimal(19, 4)
+  penaltyAssessed    Decimal          @default(0) @db.Decimal(19, 4)
+  penaltyPaid        Decimal          @default(0) @db.Decimal(19, 4)
+  penaltyWaived      Decimal          @default(0) @db.Decimal(19, 4)
+  status             ObligationStatus @default(DUE)
+  isPrepaid          Boolean          @default(false)
+  createdAt          DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime         @updatedAt @db.Timestamptz(3)
+
+  financialAccount FinancialAccount         @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  arrangement      ContributionArrangement  @relation(fields: [arrangementId], references: [id], onDelete: Restrict)
+  investmentPeriod InvestmentPeriod?        @relation(fields: [investmentPeriodId], references: [id], onDelete: Restrict)
+  user             User                     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  allocations      ContributionAllocation[]
+  penalties        ObligationPenalty[]
+
+  @@unique([arrangementId, periodIndex])
+  @@index([financialAccountId, userId, status])
+  @@index([financialAccountId, dueDate])
+}
+
+model ContributionPayment {
   id                 String             @id @default(uuid()) @db.Uuid
   financialAccountId String             @db.Uuid
-  periodId           String?            @db.Uuid
-  totalIncome        Decimal            @db.Decimal(19, 4)
-  totalExpenses      Decimal            @db.Decimal(19, 4)
-  distributableSurplus Decimal          @db.Decimal(19, 4)
-  distributedAmount  Decimal            @db.Decimal(19, 4)
-  allocationMethod   DistributionMethod
-  status             DistributionStatus @default(DRAFT)
-  approvedById       String?            @db.Uuid
-  approvedAt         DateTime?          @db.Timestamptz(3)
-  createdById        String             @db.Uuid
+  userId             String             @db.Uuid
+  transactionId      String?            @unique @db.Uuid
+  amount             Decimal            @db.Decimal(19, 4)
+  unallocatedCredit  Decimal            @default(0) @db.Decimal(19, 4)
+  paymentMethod      PaymentMethod
+  paymentReference   String?            @db.VarChar(160)
+  actualPaymentDate  DateTime           @db.Timestamptz(3)
+  recordedById       String             @db.Uuid
+  verificationStatus VerificationStatus @default(RECORDED)
+  verifiedById       String?            @db.Uuid
+  verifiedAt         DateTime?          @db.Timestamptz(3)
+  isPrepayment       Boolean            @default(false)
+  notes              String?            @db.Text
   createdAt          DateTime           @default(now()) @db.Timestamptz(3)
   updatedAt          DateTime           @updatedAt @db.Timestamptz(3)
 
   financialAccount FinancialAccount         @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  user             User                     @relation("SharePaymentMember", fields: [userId], references: [id], onDelete: Restrict)
+  transaction      FinancialTransaction?    @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  recordedBy       User                     @relation("SharePaymentRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+  verifiedBy       User?                    @relation("SharePaymentVerifier", fields: [verifiedById], references: [id], onDelete: Restrict)
+  allocations      ContributionAllocation[]
+
+  @@index([financialAccountId, userId])
+  @@index([financialAccountId, verificationStatus])
+}
+
+model ContributionAllocation {
+  id                 String   @id @default(uuid()) @db.Uuid
+  paymentId          String   @db.Uuid
+  obligationId       String   @db.Uuid
+  allocatedAmount    Decimal  @db.Decimal(19, 4)
+  allocatedToPenalty Decimal  @default(0) @db.Decimal(19, 4)
+  createdAt          DateTime @default(now()) @db.Timestamptz(3)
+
+  payment    ContributionPayment    @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  obligation ContributionObligation @relation(fields: [obligationId], references: [id], onDelete: Restrict)
+
+  @@unique([paymentId, obligationId])
+  @@index([obligationId])
+}
+
+model ObligationPenalty {
+  id                 String        @id @default(uuid()) @db.Uuid
+  financialAccountId String        @db.Uuid
+  obligationId       String        @db.Uuid
+  userId             String        @db.Uuid
+  amount             Decimal       @db.Decimal(19, 4)
+  collectedAmount    Decimal       @default(0) @db.Decimal(19, 4)
+  waivedAmount       Decimal       @default(0) @db.Decimal(19, 4)
+  status             PenaltyStatus @default(ASSESSED)
+  assessedAt         DateTime      @default(now()) @db.Timestamptz(3)
+  disputeReason      String?       @db.Text
+  waivedById         String?       @db.Uuid
+  waivedAt           DateTime?     @db.Timestamptz(3)
+  waiveReason        String?       @db.Text
+  createdAt          DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime      @updatedAt @db.Timestamptz(3)
+
+  financialAccount FinancialAccount       @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  obligation       ContributionObligation @relation(fields: [obligationId], references: [id], onDelete: Restrict)
+  user             User                   @relation("PenaltyMember", fields: [userId], references: [id], onDelete: Restrict)
+  waivedBy         User?                  @relation("PenaltyWaiver", fields: [waivedById], references: [id], onDelete: Restrict)
+
+  @@index([financialAccountId, userId, status])
+  @@index([obligationId])
+}
+
+model Distribution {
+  id                       String             @id @default(uuid()) @db.Uuid
+  financialAccountId       String             @db.Uuid
+  periodId                 String?            @db.Uuid
+  investmentPeriodId       String?            @db.Uuid
+  totalIncome              Decimal            @db.Decimal(19, 4)
+  totalExpenses            Decimal            @db.Decimal(19, 4)
+  interestIncomeReceived   Decimal            @default(0) @db.Decimal(19, 4)
+  penaltiesCollected       Decimal            @default(0) @db.Decimal(19, 4)
+  otherIncome              Decimal            @default(0) @db.Decimal(19, 4)
+  outstandingLoanPrincipal Decimal            @default(0) @db.Decimal(19, 4)
+  outstandingReceivables   Decimal            @default(0) @db.Decimal(19, 4)
+  requiredReserves         Decimal            @default(0) @db.Decimal(19, 4)
+  otherLiabilities         Decimal            @default(0) @db.Decimal(19, 4)
+  distributableSurplus     Decimal            @db.Decimal(19, 4)
+  distributedAmount        Decimal            @db.Decimal(19, 4)
+  totalLoanOffsets         Decimal            @default(0) @db.Decimal(19, 4)
+  netPayableAmount         Decimal            @default(0) @db.Decimal(19, 4)
+  allocationMethod         DistributionMethod
+  status                   DistributionStatus @default(DRAFT)
+  approvedById             String?            @db.Uuid
+  approvedAt               DateTime?          @db.Timestamptz(3)
+  settledAt                DateTime?          @db.Timestamptz(3)
+  createdById              String             @db.Uuid
+  createdAt                DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt                DateTime           @updatedAt @db.Timestamptz(3)
+
+  financialAccount FinancialAccount         @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
   period           FinancialPeriod?         @relation(fields: [periodId], references: [id], onDelete: Restrict)
+  investmentPeriod InvestmentPeriod?        @relation(fields: [investmentPeriodId], references: [id], onDelete: Restrict)
   approvedBy       User?                    @relation("DistributionApprover", fields: [approvedById], references: [id], onDelete: Restrict)
   createdBy        User                     @relation("DistributionCreator", fields: [createdById], references: [id], onDelete: Restrict)
   allocations      DistributionAllocation[]
@@ -990,15 +1325,27 @@ model Distribution {
 }
 
 model DistributionAllocation {
-  id             String  @id @default(uuid()) @db.Uuid
-  distributionId String  @db.Uuid
-  userId         String  @db.Uuid
-  eligibleShares Decimal @db.Decimal(19, 4)
-  amount         Decimal @db.Decimal(19, 4)
-  transactionId  String? @unique @db.Uuid
+  id                  String                  @id @default(uuid()) @db.Uuid
+  distributionId      String                  @db.Uuid
+  userId              String                  @db.Uuid
+  eligibleShares      Decimal                 @db.Decimal(19, 4)
+  shareMonths         Decimal                 @default(0) @db.Decimal(19, 4)
+  grossEntitlement    Decimal                 @default(0) @db.Decimal(19, 4)
+  amount              Decimal                 @db.Decimal(19, 4)
+  loanId              String?                 @db.Uuid
+  loanOffsetPrincipal Decimal                 @default(0) @db.Decimal(19, 4)
+  loanOffsetInterest  Decimal                 @default(0) @db.Decimal(19, 4)
+  loanOffsetPenalties Decimal                 @default(0) @db.Decimal(19, 4)
+  totalLoanOffset     Decimal                 @default(0) @db.Decimal(19, 4)
+  netPayable          Decimal                 @default(0) @db.Decimal(19, 4)
+  paidAmount          Decimal                 @default(0) @db.Decimal(19, 4)
+  paymentStatus       SettlementPaymentStatus @default(PENDING)
+  paidAt              DateTime?               @db.Timestamptz(3)
+  transactionId       String?                 @unique @db.Uuid
 
   distribution Distribution          @relation(fields: [distributionId], references: [id], onDelete: Cascade)
   user         User                  @relation(fields: [userId], references: [id], onDelete: Restrict)
+  loan         Loan?                 @relation(fields: [loanId], references: [id], onDelete: Restrict)
   transaction  FinancialTransaction? @relation("DistributionAllocationTx", fields: [transactionId], references: [id], onDelete: Restrict)
 
   @@unique([distributionId, userId])
@@ -1029,32 +1376,47 @@ model SavingsRecord {
 model LoanConfiguration {
   id                    String                    @id @default(uuid()) @db.Uuid
   financialAccountId    String                    @unique @db.Uuid
+  fundingAccountId      String?                   @db.Uuid
   monthlyInterestRate   Decimal                   @db.Decimal(8, 4)
   interestMethod        InterestMethod            @default(DECLINING_PRINCIPAL_SIMPLE)
   repaymentAllocation   RepaymentAllocationMethod @default(INTEREST_FIRST)
   allowPartialRepayment Boolean                   @default(true)
   roundingDecimals      Int                       @default(2)
+  minMembershipDays     Int                       @default(0)
+  minSharesRequired     Int                       @default(0)
+  minContributionAmount Decimal                   @default(0) @db.Decimal(19, 4)
+  maxLoanAmount         Decimal?                  @db.Decimal(19, 4)
+  maxLoanToShareRatio   Decimal?                  @db.Decimal(8, 2)
+  maxRepaymentMonths    Int                       @default(24)
+  requireGuarantors     Boolean                   @default(false)
+  minGuarantors         Int                       @default(0)
+  blockIfArrears        Boolean                   @default(true)
+  blockIfExistingLoan   Boolean                   @default(false)
   createdAt             DateTime                  @default(now()) @db.Timestamptz(3)
   updatedAt             DateTime                  @updatedAt @db.Timestamptz(3)
 
-  financialAccount FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Cascade)
+  financialAccount FinancialAccount  @relation(fields: [financialAccountId], references: [id], onDelete: Cascade)
+  fundingAccount   FinancialAccount? @relation("LoanFundingAccount", fields: [fundingAccountId], references: [id], onDelete: Restrict)
 }
 
 model LoanApplication {
-  id                 String                @id @default(uuid()) @db.Uuid
-  financialAccountId String                @db.Uuid
-  applicantUserId    String                @db.Uuid
-  requestedAmount    Decimal               @db.Decimal(19, 4)
-  purpose            String                @db.Text
-  repaymentMonths    Int
-  proposedSchedule   Json?
-  status             LoanApplicationStatus @default(PENDING)
-  reviewedById       String?               @db.Uuid
-  reviewedAt         DateTime?             @db.Timestamptz(3)
-  reviewNotes        String?               @db.Text
-  appliedAt          DateTime              @default(now()) @db.Timestamptz(3)
-  createdAt          DateTime              @default(now()) @db.Timestamptz(3)
-  updatedAt          DateTime              @updatedAt @db.Timestamptz(3)
+  id                  String                @id @default(uuid()) @db.Uuid
+  financialAccountId  String                @db.Uuid
+  applicantUserId     String                @db.Uuid
+  requestedAmount     Decimal               @db.Decimal(19, 4)
+  purpose             String                @db.Text
+  repaymentMonths     Int
+  supportingInfo      String?               @db.Text
+  guarantorUserIds    Json?
+  eligibilitySnapshot Json?
+  proposedSchedule    Json?
+  status              LoanApplicationStatus @default(PENDING)
+  reviewedById        String?               @db.Uuid
+  reviewedAt          DateTime?             @db.Timestamptz(3)
+  reviewNotes         String?               @db.Text
+  appliedAt           DateTime              @default(now()) @db.Timestamptz(3)
+  createdAt           DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime              @updatedAt @db.Timestamptz(3)
 
   financialAccount FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
   applicant        User             @relation("LoanApplicant", fields: [applicantUserId], references: [id], onDelete: Restrict)
@@ -1068,6 +1430,7 @@ model LoanApplication {
 model Loan {
   id                        String                    @id @default(uuid()) @db.Uuid
   financialAccountId        String                    @db.Uuid
+  fundingAccountId          String?                   @db.Uuid
   applicationId             String                    @unique @db.Uuid
   borrowerUserId            String                    @db.Uuid
   principalAmount           Decimal                   @db.Decimal(19, 4)
@@ -1077,22 +1440,28 @@ model Loan {
   repaymentAllocation       RepaymentAllocationMethod
   outstandingPrincipal      Decimal                   @db.Decimal(19, 4)
   outstandingInterest       Decimal                   @db.Decimal(19, 4)
+  outstandingPenalties      Decimal                   @default(0) @db.Decimal(19, 4)
   status                    LoanStatus                @default(ACTIVE)
   disbursementTransactionId String?                   @unique @db.Uuid
+  poolDisbursementTxId      String?                   @unique @db.Uuid
   disbursedAt               DateTime?                 @db.Timestamptz(3)
   dueDate                   DateTime?                 @db.Timestamptz(3)
   createdAt                 DateTime                  @default(now()) @db.Timestamptz(3)
   updatedAt                 DateTime                  @updatedAt @db.Timestamptz(3)
 
-  financialAccount        FinancialAccount      @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
-  application             LoanApplication       @relation(fields: [applicationId], references: [id], onDelete: Restrict)
-  borrower                User                  @relation("LoanBorrower", fields: [borrowerUserId], references: [id], onDelete: Restrict)
-  disbursementTransaction FinancialTransaction? @relation("LoanDisbursementTx", fields: [disbursementTransactionId], references: [id], onDelete: Restrict)
+  financialAccount        FinancialAccount         @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  fundingAccount          FinancialAccount?        @relation("LoanPoolFundingAccount", fields: [fundingAccountId], references: [id], onDelete: Restrict)
+  application             LoanApplication          @relation(fields: [applicationId], references: [id], onDelete: Restrict)
+  borrower                User                     @relation("LoanBorrower", fields: [borrowerUserId], references: [id], onDelete: Restrict)
+  disbursementTransaction FinancialTransaction?    @relation("LoanDisbursementTx", fields: [disbursementTransactionId], references: [id], onDelete: Restrict)
+  poolDisbursementTx      FinancialTransaction?    @relation("LoanPoolDisbursementTx", fields: [poolDisbursementTxId], references: [id], onDelete: Restrict)
   schedules               LoanSchedule[]
   interestAssessments     InterestAssessment[]
   repayments              LoanRepayment[]
+  settlementAllocations   DistributionAllocation[]
 
   @@index([financialAccountId, status])
+  @@index([fundingAccountId, status])
   @@index([borrowerUserId])
 }
 
@@ -1135,16 +1504,19 @@ model LoanRepayment {
   id                   String   @id @default(uuid()) @db.Uuid
   loanId               String   @db.Uuid
   transactionId        String   @unique @db.Uuid
+  poolRepaymentTxId    String?  @unique @db.Uuid
   totalAmount          Decimal  @db.Decimal(19, 4)
   allocatedToInterest  Decimal  @db.Decimal(19, 4)
   allocatedToPrincipal Decimal  @db.Decimal(19, 4)
+  allocatedToPenalties Decimal  @default(0) @db.Decimal(19, 4)
   recordedById         String   @db.Uuid
   repaidAt             DateTime @db.Timestamptz(3)
   createdAt            DateTime @default(now()) @db.Timestamptz(3)
 
-  loan        Loan                 @relation(fields: [loanId], references: [id], onDelete: Restrict)
-  transaction FinancialTransaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
-  recordedBy  User                 @relation("LoanRepaymentRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+  loan              Loan                  @relation(fields: [loanId], references: [id], onDelete: Restrict)
+  transaction       FinancialTransaction  @relation("LoanRepaymentTx", fields: [transactionId], references: [id], onDelete: Restrict)
+  poolRepaymentTx   FinancialTransaction? @relation("LoanPoolRepaymentTx", fields: [poolRepaymentTxId], references: [id], onDelete: Restrict)
+  recordedBy        User                  @relation("LoanRepaymentRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
 
   @@index([loanId, repaidAt])
 }
