@@ -1822,3 +1822,25 @@ model IdempotencyRecord {
   @@unique([financialAccountId, scope, idempotencyKey])
   @@index([createdAt])
 }
+
+enum ContactSubmissionStatus {
+  NEW
+  REVIEWED
+  RESOLVED
+}
+
+model ContactSubmission {
+  id        String                  @id @default(uuid()) @db.Uuid
+  fullName  String                  @db.VarChar(120)
+  email     String                  @db.VarChar(254)
+  subject   String                  @db.VarChar(200)
+  message   String                  @db.Text
+  status    ContactSubmissionStatus @default(NEW)
+  ipAddress String?                 @db.VarChar(64)
+  userAgent String?                 @db.VarChar(512)
+  createdAt DateTime                @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime                @updatedAt @db.Timestamptz(3)
+
+  @@index([status, createdAt])
+  @@index([email, createdAt])
+}

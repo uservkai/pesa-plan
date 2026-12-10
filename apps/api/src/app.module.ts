@@ -8,6 +8,7 @@ import { IdempotencyModule } from './common/idempotency/idempotency.module';
 import { AuthModule } from './auth/auth.module';
 import { JwtAuthGuard } from './auth/jwt-auth.guard';
 import configuration from './config/configuration';
+import { ContactModule } from './contact/contact.module';
 import { ExpensesModule } from './expenses/expenses.module';
 import { FundraisingModule } from './fundraising/fundraising.module';
 import { GroupsModule } from './groups/groups.module';
@@ -52,6 +53,7 @@ import { WelfareModule } from './welfare/welfare.module';
     WelfareModule,
     ReconciliationModule,
     HealthModule,
+    ContactModule,
   ],
   providers: [
     {
