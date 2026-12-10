@@ -8,7 +8,7 @@ interface AppShellProps {
 }
 
 const NAV_ITEMS = [
-  { to: '/', label: 'Dashboard' },
+  { to: '/dashboard', label: 'Dashboard' },
   { to: '/groups', label: 'My Groups' },
   { to: '/accounts', label: 'Financial Accounts' },
   { to: '/transactions', label: 'Transactions' },
@@ -60,7 +60,7 @@ export function AppShell({ children }: AppShellProps) {
             <NavLink
               key={item.to}
               to={item.to}
-              end={item.to === '/'}
+              end={item.to === '/dashboard'}
               className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
               onClick={() => setMobileNavOpen(false)}
             >
