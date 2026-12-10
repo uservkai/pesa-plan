@@ -1,17 +1,26 @@
 import type { ReactNode } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
+import { ScrollToTop } from './components/public/ScrollToTop';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AppShell } from './layouts/AppShell';
+import { AboutPage } from './pages/AboutPage';
 import { AccountDetailPage } from './pages/AccountDetailPage';
 import { AccountsPage } from './pages/AccountsPage';
+import { ContactPage } from './pages/ContactPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { FaqPage } from './pages/FaqPage';
+import { FeaturesPage } from './pages/FeaturesPage';
 import { GroupDetailPage } from './pages/GroupDetailPage';
 import { GroupsPage } from './pages/GroupsPage';
+import { HowItWorksPage } from './pages/HowItWorksPage';
+import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
 import { NotificationsPage } from './pages/NotificationsPage';
+import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { RegisterPage } from './pages/RegisterPage';
 import { ReportsPage } from './pages/ReportsPage';
+import { TermsPage } from './pages/TermsPage';
 import { TransactionsPage } from './pages/TransactionsPage';
 
 function ProtectedLayout({ children }: { children: ReactNode }) {
@@ -44,7 +53,7 @@ function GuestOnlyRoute({ children }: { children: ReactNode }) {
   }
 
   if (user) {
-    return <Navigate to="/" replace />;
+    return <Navigate to="/dashboard" replace />;
   }
 
   return <>{children}</>;
@@ -53,7 +62,16 @@ function GuestOnlyRoute({ children }: { children: ReactNode }) {
 export function App() {
   return (
     <AuthProvider>
+      <ScrollToTop />
       <Routes>
+        <Route path="/" element={<LandingPage />} />
+        <Route path="/about" element={<AboutPage />} />
+        <Route path="/features" element={<FeaturesPage />} />
+        <Route path="/how-it-works" element={<HowItWorksPage />} />
+        <Route path="/faq" element={<FaqPage />} />
+        <Route path="/contact" element={<ContactPage />} />
+        <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
+        <Route path="/terms" element={<TermsPage />} />
         <Route
           path="/login"
           element={
@@ -71,7 +89,7 @@ export function App() {
           }
         />
         <Route
-          path="/"
+          path="/dashboard"
           element={
             <ProtectedLayout>
               <DashboardPage />
