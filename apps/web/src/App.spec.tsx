@@ -10,7 +10,7 @@ describe('Pesa-plan Web Phase 2 Auth & Group Shell', () => {
     jest.restoreAllMocks();
   });
 
-  it('redirects unauthenticated visitors to the sign-in page', async () => {
+  it('redirects unauthenticated visitors on /dashboard to the sign-in page', async () => {
     globalThis.fetch = jest.fn().mockResolvedValue({
       ok: false,
       status: 401,
@@ -18,7 +18,7 @@ describe('Pesa-plan Web Phase 2 Auth & Group Shell', () => {
     } as Response);
 
     render(
-      <MemoryRouter initialEntries={['/']}>
+      <MemoryRouter initialEntries={['/dashboard']}>
         <App />
       </MemoryRouter>,
     );
@@ -99,7 +99,7 @@ describe('Pesa-plan Web Phase 2 Auth & Group Shell', () => {
     });
 
     render(
-      <MemoryRouter initialEntries={['/']}>
+      <MemoryRouter initialEntries={['/dashboard']}>
         <App />
       </MemoryRouter>,
     );

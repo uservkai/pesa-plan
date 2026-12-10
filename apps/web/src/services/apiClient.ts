@@ -1291,3 +1291,26 @@ export const notificationsApi = {
     });
   },
 };
+
+export interface ContactSubmissionPayload {
+  fullName: string;
+  email: string;
+  subject: string;
+  message: string;
+}
+
+export interface ContactSubmissionResult {
+  id: string;
+  status: string;
+  createdAt: string;
+  message: string;
+}
+
+export const contactApi = {
+  submit(payload: ContactSubmissionPayload): Promise<ContactSubmissionResult> {
+    return apiRequest<ContactSubmissionResult>('/contact', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+};
