@@ -1,5 +1,7 @@
 import { getApiBaseUrl } from '../config/env';
 import type {
+  AccountDeletionCancelResult,
+  AccountDeletionRequestResult,
   AccountLedgerSummary,
   AccountMemberItem,
   AccountType,
@@ -233,6 +235,25 @@ export const usersApi = {
   },
   getMyInvitations(): Promise<GroupInvitation[]> {
     return apiRequest<GroupInvitation[]>('/users/me/invitations', { method: 'GET' });
+  },
+  requestDeletion(payload: {
+    currentPassword: string;
+    confirmationText: string;
+  }): Promise<AccountDeletionRequestResult> {
+    return apiRequest<AccountDeletionRequestResult>('/users/me/deletion-request', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  cancelDeletion(payload: {
+    email: string;
+    password: string;
+  }): Promise<AccountDeletionCancelResult> {
+    return apiRequest<AccountDeletionCancelResult>('/users/me/deletion-cancel', {
+      method: 'POST',
+      skipAuthRefresh: true,
+      body: JSON.stringify(payload),
+    });
   },
 };
 

@@ -1,7 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
+import { PasswordInput } from '../components/PasswordInput';
 import { useAuth } from '../context/AuthContext';
 import { authApi, usersApi } from '../services/apiClient';
-import type { UserSessionInfo } from '../types/api';
+import type { AccountDeletionRequestResult, UserSessionInfo } from '../types/api';
 
 export function ProfilePage() {
   const { user, refreshUser, logoutAll } = useAuth();
@@ -23,6 +25,19 @@ export function ProfilePage() {
   const [sessions, setSessions] = useState<UserSessionInfo[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [sessionErr, setSessionErr] = useState<string | null>(null);
+
+  const [showDeletionForm, setShowDeletionForm] = useState(false);
+  const [delPassword, setDelPassword] = useState('');
+  const [delConfirmation, setDelConfirmation] = useState('');
+  const [delAcknowledge, setDelAcknowledge] = useState(false);
+  const [delSubmitting, setDelSubmitting] = useState(false);
+  const [delErr, setDelErr] = useState<string | null>(null);
+  const [delPending, setDelPending] = useState<AccountDeletionRequestResult | null>(null);
+
+  const [cancelPassword, setCancelPassword] = useState('');
+  const [cancelSubmitting, setCancelSubmitting] = useState(false);
+  const [cancelErr, setCancelErr] = useState<string | null>(null);
+  const [cancelMsg, setCancelMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (user) {
@@ -284,6 +299,248 @@ export function ProfilePage() {
             </table>
           </div>
         )}
+      </section>
+
+      <section className="card card-danger" aria-labelledby="account-deletion-heading">
+        <div className="card-header">
+          <div>
+            <h2 id="account-deletion-heading" className="card-title">
+              Account Deletion
+            </h2>
+            <p className="card-subtitle">
+              Request permanent account deactivation and personal data anonymisation after a 90-day
+              grace period.
+            </p>
+          </div>
+        </div>
+
+        <div className="deletion-warning-box" role="note" aria-label="Account deletion consequences">
+          <p className="deletion-warning-title">Important: Read Before Requesting Deletion</p>
+          <p>
+            Deleting your account will disable your access to Pesa-plan. You may lose access to your
+            groups, financial dashboards, transaction history and other account features.
+          </p>
+          <p>
+            Your eligible personal information will be scheduled for deletion or anonymisation after
+            a 90-day grace period. Financial ledger entries, audit trails and records that must be
+            retained for legal, accounting or group-accountability purposes may remain in the
+            system. Data held in backups or third-party storage may persist until the applicable
+            retention periods expire.
+          </p>
+          <p>You can cancel your deletion request during the 90-day grace period.</p>
+        </div>
+
+        {cancelMsg && (
+          <div className="status-banner status-success" role="status">
+            <p style={{ margin: 0 }}>{cancelMsg}</p>
+            <p style={{ margin: '0.5rem 0 0' }}>
+              Your prior sessions remain revoked for security.{' '}
+              <Link to="/login">Sign in again</Link> to continue using your account.
+            </p>
+          </div>
+        )}
+
+        {delPending ? (
+          <div className="subcard">
+            <div className="status-banner status-warn" role="status">
+              <strong>Account access disabled — Deletion scheduled.</strong> All active sessions
+              have been revoked.
+            </div>
+            <dl className="metrics-grid" style={{ marginTop: '0.9rem' }}>
+              <div className="metric">
+                <dt>Scheduled Deletion Date</dt>
+                <dd>{new Date(delPending.deletionScheduledFor).toLocaleString()}</dd>
+              </div>
+              <div className="metric">
+                <dt>Cancellation Deadline</dt>
+                <dd>{new Date(delPending.cancellationDeadline).toLocaleString()}</dd>
+              </div>
+            </dl>
+
+            <form
+              className="form-stack"
+              onSubmit={async (event) => {
+                event.preventDefault();
+                setCancelErr(null);
+                setCancelMsg(null);
+                if (!user?.email || !cancelPassword) {
+                  setCancelErr('Enter your account password to cancel the deletion request.');
+                  return;
+                }
+                setCancelSubmitting(true);
+                try {
+                  const res = await usersApi.cancelDeletion({
+                    email: user.email,
+                    password: cancelPassword,
+                  });
+                  setDelPending(null);
+                  setShowDeletionForm(false);
+                  setCancelPassword('');
+                  setCancelMsg(res.message);
+                } catch (err) {
+                  setCancelErr(
+                    err instanceof Error ? err.message : 'Unable to cancel deletion request.',
+                  );
+                } finally {
+                  setCancelSubmitting(false);
+                }
+              }}
+            >
+              <h3 className="card-title" style={{ fontSize: '0.98rem' }}>
+                Cancel Deletion Request
+              </h3>
+              <p className="card-subtitle">
+                Changed your mind? Enter your password to cancel the pending deletion before the
+                deadline. You will need to sign in again after cancelling.
+              </p>
+
+              {cancelErr && (
+                <div className="status-banner status-error" role="alert">
+                  {cancelErr}
+                </div>
+              )}
+
+              <div className="field">
+                <label htmlFor="cancel-del-password">Account password</label>
+                <PasswordInput
+                  id="cancel-del-password"
+                  value={cancelPassword}
+                  onChange={(e) => setCancelPassword(e.target.value)}
+                  placeholder="Enter your password"
+                  required
+                />
+              </div>
+
+              <div className="action-row">
+                <button type="submit" className="btn" disabled={cancelSubmitting}>
+                  {cancelSubmitting ? 'Cancelling…' : 'Cancel Deletion Request'}
+                </button>
+              </div>
+            </form>
+          </div>
+        ) : !cancelMsg && !showDeletionForm ? (
+          <div className="action-row">
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => {
+                setDelErr(null);
+                setShowDeletionForm(true);
+              }}
+            >
+              Request Account Deletion
+            </button>
+          </div>
+        ) : !cancelMsg ? (
+          <form
+            className="form-stack"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              setDelErr(null);
+
+              if (!delPassword) {
+                setDelErr('Please enter your current password.');
+                return;
+              }
+              if (delConfirmation.trim().toUpperCase() !== 'DELETE MY ACCOUNT') {
+                setDelErr('Please type DELETE MY ACCOUNT to confirm.');
+                return;
+              }
+              if (!delAcknowledge) {
+                setDelErr(
+                  'Please confirm that you understand your account access will be disabled.',
+                );
+                return;
+              }
+
+              setDelSubmitting(true);
+              try {
+                const res = await usersApi.requestDeletion({
+                  currentPassword: delPassword,
+                  confirmationText: delConfirmation.trim(),
+                });
+                setDelPending(res);
+                setDelPassword('');
+                setDelConfirmation('');
+                setDelAcknowledge(false);
+                setSessions([]);
+              } catch (err) {
+                setDelErr(
+                  err instanceof Error ? err.message : 'Failed to submit account deletion request.',
+                );
+              } finally {
+                setDelSubmitting(false);
+              }
+            }}
+          >
+            {delErr && (
+              <div className="status-banner status-error" role="alert">
+                {delErr}
+              </div>
+            )}
+
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="del-current-password">Current password</label>
+                <PasswordInput
+                  id="del-current-password"
+                  value={delPassword}
+                  onChange={(e) => setDelPassword(e.target.value)}
+                  placeholder="Enter your current password"
+                  required
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="del-confirmation-text">
+                  Type <code>DELETE MY ACCOUNT</code> to confirm
+                </label>
+                <input
+                  id="del-confirmation-text"
+                  type="text"
+                  value={delConfirmation}
+                  onChange={(e) => setDelConfirmation(e.target.value)}
+                  placeholder="DELETE MY ACCOUNT"
+                  required
+                />
+              </div>
+            </div>
+
+            <label
+              htmlFor="del-acknowledge"
+              style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem', fontSize: '0.9rem' }}
+            >
+              <input
+                id="del-acknowledge"
+                type="checkbox"
+                checked={delAcknowledge}
+                onChange={(e) => setDelAcknowledge(e.target.checked)}
+                style={{ marginTop: '0.2rem' }}
+              />
+              <span>
+                I understand that my account access will be disabled immediately, active sessions
+                will be revoked, and eligible personal data will be scheduled for deletion or
+                anonymisation after 90 days.
+              </span>
+            </label>
+
+            <div className="action-row">
+              <button type="submit" className="btn btn-danger" disabled={delSubmitting}>
+                {delSubmitting ? 'Submitting Request…' : 'Confirm Account Deletion'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={delSubmitting}
+                onClick={() => {
+                  setShowDeletionForm(false);
+                  setDelErr(null);
+                }}
+              >
+                Keep My Account
+              </button>
+            </div>
+          </form>
+        ) : null}
       </section>
     </div>
   );

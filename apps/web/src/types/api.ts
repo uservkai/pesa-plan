@@ -7,6 +7,25 @@ export interface UserProfile {
   timezone: string;
   lastLoginAt: string | null;
   createdAt: string;
+  deletionRequestedAt?: string | null;
+  deletionScheduledFor?: string | null;
+  deletionCancelledAt?: string | null;
+}
+
+export interface AccountDeletionRequestResult {
+  status: string;
+  deletionRequestedAt: string;
+  deletionScheduledFor: string;
+  cancellationDeadline: string;
+  gracePeriodDays: number;
+  message: string;
+}
+
+export interface AccountDeletionCancelResult {
+  cancelled: boolean;
+  status: string;
+  deletionCancelledAt: string;
+  message: string;
 }
 
 export interface RoleSummary {
