@@ -15,7 +15,6 @@ import { FundraisingModule } from './fundraising/fundraising.module';
 import { GroupsModule } from './groups/groups.module';
 import { HealthModule } from './health/health.module';
 import { LedgerModule } from './ledger/ledger.module';
-import { MailModule } from './mail/mail.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { RbacModule } from './rbac/rbac.module';
@@ -41,7 +40,6 @@ import { WelfareModule } from './welfare/welfare.module';
     PrismaModule,
     IdempotencyModule,
     AuditModule,
-    MailModule,
     NotificationsModule,
     RbacModule,
     AuthModule,

@@ -44,16 +44,13 @@ export function RegisterPage() {
 
     setSubmitting(true);
     try {
-      const result = await register({
+      await register({
         fullName: fullName.trim(),
         email: email.trim(),
         phone: phone.trim() || undefined,
         password,
       });
-      navigate('/verify-email', {
-        replace: true,
-        state: { email: result.email, message: result.message },
-      });
+      navigate('/dashboard', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to register account.');
     } finally {

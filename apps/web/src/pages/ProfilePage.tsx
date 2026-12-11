@@ -24,14 +24,6 @@ export function ProfilePage() {
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [sessionErr, setSessionErr] = useState<string | null>(null);
 
-  const [newEmail, setNewEmail] = useState('');
-  const [emailChangePassword, setEmailChangePassword] = useState('');
-  const [pendingNewEmail, setPendingNewEmail] = useState<string | null>(null);
-  const [emailChangeCode, setEmailChangeCode] = useState('');
-  const [emailChangeSaving, setEmailChangeSaving] = useState(false);
-  const [emailChangeMsg, setEmailChangeMsg] = useState<string | null>(null);
-  const [emailChangeErr, setEmailChangeErr] = useState<string | null>(null);
-
   useEffect(() => {
     if (user) {
       setFullName(user.fullName);
@@ -121,71 +113,11 @@ export function ProfilePage() {
     }
   }
 
-  async function handleRequestEmailChange(event: FormEvent) {
-    event.preventDefault();
-    setEmailChangeMsg(null);
-    setEmailChangeErr(null);
-
-    if (!newEmail.trim() || !emailChangePassword) {
-      setEmailChangeErr('Enter your new email address and current password.');
-      return;
-    }
-
-    setEmailChangeSaving(true);
-    try {
-      const res = await authApi.requestEmailChange({
-        newEmail: newEmail.trim(),
-        currentPassword: emailChangePassword,
-      });
-      setPendingNewEmail(res.pendingEmail);
-      setEmailChangePassword('');
-      setEmailChangeMsg(res.message);
-    } catch (err) {
-      setEmailChangeErr(err instanceof Error ? err.message : 'Failed to request email change.');
-    } finally {
-      setEmailChangeSaving(false);
-    }
-  }
-
-  async function handleConfirmEmailChange(event: FormEvent) {
-    event.preventDefault();
-    setEmailChangeMsg(null);
-    setEmailChangeErr(null);
-
-    if (!pendingNewEmail || !/^\d{6}$/.test(emailChangeCode.trim())) {
-      setEmailChangeErr('Enter the 6-digit verification code sent to your new email.');
-      return;
-    }
-
-    setEmailChangeSaving(true);
-    try {
-      const res = await authApi.confirmEmailChange({
-        newEmail: pendingNewEmail,
-        code: emailChangeCode.trim(),
-      });
-      setPendingNewEmail(null);
-      setNewEmail('');
-      setEmailChangeCode('');
-      setEmailChangeMsg(res.message);
-      await refreshUser();
-      await loadSessions();
-    } catch (err) {
-      setEmailChangeErr(err instanceof Error ? err.message : 'Failed to confirm email change.');
-    } finally {
-      setEmailChangeSaving(false);
-    }
-  }
-
   return (
     <div className="stack">
       <section className="card">
         <h2 className="card-title">Personal Profile</h2>
-        <p className="card-subtitle">
-          Email: {user?.email}{' '}
-          <span className="pill">
-            {user?.emailVerified || user?.emailVerifiedAt ? 'Verified' : 'Unverified'}
-          </span>
-        </p>
+        <p className="card-subtitle">Email: {user?.email}</p>
 
         {profileMsg && <div className="status-banner status-success">{profileMsg}</div>}
         {profileErr && (
@@ -235,90 +167,6 @@ export function ProfilePage() {
             </button>
           </div>
         </form>
-      </section>
-
-      <section className="card">
-        <h2 className="card-title">Change Email Address</h2>
-        <p className="card-subtitle">
-          Your new email address must be verified with a one-time code before it replaces your
-          current verified email.
-        </p>
-
-        {emailChangeMsg && <div className="status-banner status-success">{emailChangeMsg}</div>}
-        {emailChangeErr && (
-          <div className="status-banner status-error" role="alert">
-            {emailChangeErr}
-          </div>
-        )}
-
-        {!pendingNewEmail ? (
-          <form className="form-stack" onSubmit={handleRequestEmailChange}>
-            <div className="form-grid">
-              <div className="field">
-                <label htmlFor="email-change-new">New email address</label>
-                <input
-                  id="email-change-new"
-                  type="email"
-                  value={newEmail}
-                  onChange={(e) => setNewEmail(e.target.value)}
-                  placeholder="new.email@example.com"
-                  required
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="email-change-password">Current password</label>
-                <input
-                  id="email-change-password"
-                  type="password"
-                  value={emailChangePassword}
-                  onChange={(e) => setEmailChangePassword(e.target.value)}
-                  required
-                />
-              </div>
-            </div>
-            <div>
-              <button type="submit" className="btn" disabled={emailChangeSaving}>
-                {emailChangeSaving ? 'Sending code…' : 'Send Verification Code'}
-              </button>
-            </div>
-          </form>
-        ) : (
-          <form className="form-stack" onSubmit={handleConfirmEmailChange}>
-            <p className="card-subtitle">
-              Enter the 6-digit code sent to <strong>{pendingNewEmail}</strong>.
-            </p>
-            <div className="form-grid">
-              <div className="field">
-                <label htmlFor="email-change-code">Verification code</label>
-                <input
-                  id="email-change-code"
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  value={emailChangeCode}
-                  onChange={(e) => setEmailChangeCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="123456"
-                  required
-                />
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-              <button type="submit" className="btn" disabled={emailChangeSaving}>
-                {emailChangeSaving ? 'Confirming…' : 'Confirm Email Change'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => {
-                  setPendingNewEmail(null);
-                  setEmailChangeCode('');
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        )}
       </section>
 
       <section className="card">

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { authApi, groupsApi, setAccessToken, usersApi } from '../services/apiClient';
-import type { GroupSummary, RegisterResponse, UserProfile } from '../types/api';
+import type { GroupSummary, UserProfile } from '../types/api';
 
 interface AuthContextValue {
   user: UserProfile | null;
@@ -13,7 +13,7 @@ interface AuthContextValue {
     email: string;
     phone?: string;
     password: string;
-  }) => Promise<RegisterResponse>;
+  }) => Promise<void>;
   logout: () => Promise<void>;
   logoutAll: () => Promise<void>;
   refreshUser: () => Promise<void>;
@@ -88,9 +88,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const register = useCallback(
     async (payload: { fullName: string; email: string; phone?: string; password: string }) => {
-      return authApi.register(payload);
+      const auth = await authApi.register(payload);
+      setAccessToken(auth.accessToken);
+      setUser(auth.user);
+      await refreshGroups();
     },
-    [],
+    [refreshGroups],
   );
 
   const logout = useCallback(async () => {

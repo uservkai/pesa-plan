@@ -19,15 +19,11 @@ import { AuthenticatedUser, CurrentUser, Public } from './auth.decorators';
 import { AuthService } from './auth.service';
 import {
   ChangePasswordDto,
-  ConfirmEmailChangeDto,
   ForgotPasswordDto,
   LoginDto,
   RefreshTokenDto,
   RegisterDto,
-  RequestEmailChangeDto,
-  ResendVerificationDto,
   ResetPasswordDto,
-  VerifyEmailDto,
 } from './dto/auth.dto';
 
 export const REFRESH_COOKIE_NAME = 'pesa_refresh_token';
@@ -43,27 +39,19 @@ export class AuthController {
   @Public()
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('register')
-  @ApiOperation({ summary: 'Register a new user account and send email verification OTP' })
-  async register(@Body() dto: RegisterDto, @Req() req: Request) {
-    return this.authService.register(dto, this.extractMeta(req));
-  }
-
-  @Public()
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
-  @Post('verify-email')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Verify email ownership with a one-time verification code' })
-  async verifyEmail(@Body() dto: VerifyEmailDto, @Req() req: Request) {
-    return this.authService.verifyEmail(dto, this.extractMeta(req));
-  }
-
-  @Public()
-  @Throttle({ default: { limit: 5, ttl: 60000 } })
-  @Post('resend-verification')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Resend email verification OTP with rate limiting' })
-  async resendVerification(@Body() dto: ResendVerificationDto, @Req() req: Request) {
-    return this.authService.resendVerification(dto, this.extractMeta(req));
+  @ApiOperation({ summary: 'Register a new user account' })
+  async register(
+    @Body() dto: RegisterDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const result = await this.authService.register(dto, this.extractMeta(req));
+    this.setRefreshCookie(res, result.refreshToken, result.refreshExpiresAt);
+    return {
+      user: result.user,
+      accessToken: result.accessToken,
+      sessionId: result.sessionId,
+    };
   }
 
   @Public()
@@ -172,32 +160,6 @@ export class AuthController {
   ) {
     await this.authService.changePassword(user.id, user.sessionId, dto, this.extractMeta(req));
     return { success: true, message: 'Password updated successfully.' };
-  }
-
-  @Throttle({ default: { limit: 5, ttl: 60000 } })
-  @Post('email-change/request')
-  @HttpCode(HttpStatus.OK)
-  @ApiBearerAuth('access-token')
-  @ApiOperation({ summary: 'Request an email change and send verification OTP to the new address' })
-  async requestEmailChange(
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: RequestEmailChangeDto,
-    @Req() req: Request,
-  ) {
-    return this.authService.requestEmailChange(user.id, dto, this.extractMeta(req));
-  }
-
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
-  @Post('email-change/confirm')
-  @HttpCode(HttpStatus.OK)
-  @ApiBearerAuth('access-token')
-  @ApiOperation({ summary: 'Confirm an email change using the one-time verification code' })
-  async confirmEmailChange(
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: ConfirmEmailChangeDto,
-    @Req() req: Request,
-  ) {
-    return this.authService.confirmEmailChange(user.id, user.sessionId, dto, this.extractMeta(req));
   }
 
   @Public()

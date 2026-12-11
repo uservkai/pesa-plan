@@ -4,8 +4,6 @@ export interface UserProfile {
   phone: string | null;
   fullName: string;
   status: string;
-  emailVerified?: boolean;
-  emailVerifiedAt?: string | null;
   timezone: string;
   lastLoginAt: string | null;
   createdAt: string;
@@ -114,12 +112,6 @@ export interface AuthResponse {
   user: UserProfile;
   accessToken: string;
   sessionId: string;
-}
-
-export interface RegisterResponse {
-  requiresEmailVerification: boolean;
-  email: string;
-  message: string;
 }
 
 export type AccountType =

@@ -1,7 +1,6 @@
 import {
   CanActivate,
   ExecutionContext,
-  ForbiddenException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -71,7 +70,6 @@ export class JwtAuthGuard implements CanActivate {
             email: true,
             fullName: true,
             status: true,
-            emailVerifiedAt: true,
             deletedAt: true,
           },
         },
@@ -91,15 +89,6 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException('User account is not active.');
     }
 
-    if (!session.user.emailVerifiedAt && !this.isDevDemoBypassAllowed(session.user.email)) {
-      throw new ForbiddenException({
-        code: 'EMAIL_NOT_VERIFIED',
-        requiresEmailVerification: true,
-        email: session.user.email,
-        message: 'Email verification is required to access this resource.',
-      });
-    }
-
     request.user = {
       id: session.user.id,
       email: session.user.email,
@@ -108,18 +97,5 @@ export class JwtAuthGuard implements CanActivate {
     };
 
     return true;
-  }
-
-  private isDevDemoBypassAllowed(email: string): boolean {
-    const nodeEnv = this.configService.get<string>('nodeEnv', 'development');
-    if (nodeEnv === 'production') {
-      return false;
-    }
-    const allowBypass = this.configService.get<boolean>('auth.allowDevDemoBypass', false);
-    if (!allowBypass) {
-      return false;
-    }
-    const demoEmails = this.configService.get<string[]>('auth.devDemoEmails', []);
-    return demoEmails.includes(email.trim().toLowerCase());
   }
 }
