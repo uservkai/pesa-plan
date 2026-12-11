@@ -163,15 +163,14 @@ export function PrivacyPolicyPage() {
               size limits.
             </p>
             <p>
-              <strong>Account deletion and retention framework:</strong> When a user requests
-              account deletion, the intended policy is for the personal account to enter a deletion
-              process and be retained for approximately 90 days to allow verification or recovery
-              before personal account details are deleted or anonymised where legally and
-              operationally permissible.{' '}
-              <em>
-                Note: Automated self-service deletion requests and scheduled 90-day purge/anonymisation
-                jobs are not yet active in the current backend and remain to be implemented.
-              </em>
+              <strong>Account deletion and retention framework:</strong> When you request account
+              deletion from your Profile page (subject to resolving any sole group ownership), your
+              account access is disabled immediately, all active sessions are revoked, and the
+              account enters a 90-day grace period during which you may cancel the request. Once
+              the 90-day grace period expires, eligible personal account details (such as your name,
+              email address, phone number and credentials) are anonymised by scheduled processing.
+              Data held in database backups or third-party infrastructure storage may persist until
+              the applicable backup or storage retention periods expire.
             </p>
             <p>
               <strong>Preservation of historical group financial records:</strong> Deleting or
