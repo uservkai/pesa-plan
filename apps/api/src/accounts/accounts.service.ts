@@ -41,6 +41,7 @@ export class AccountsService {
   ) { }
 
   async createAccount(groupId: string, actorUserId: string, dto: CreateAccountDto) {
+    await this.assertUserEmailVerified(actorUserId, 'creating a financial account');
     await this.rbacService.ensureSystemRolesAndPermissions();
 
     const [group, ownerRole] = await Promise.all([
@@ -612,6 +613,7 @@ export class AccountsService {
     context: ActiveAccountContext,
     dto: AddAccountMemberDto,
   ) {
+    await this.assertUserEmailVerified(dto.userId, 'participating in a financial account');
     await this.rbacService.ensureSystemRolesAndPermissions();
 
     // Prevent cross-group grants: target user MUST be an active member of this account's group
@@ -811,6 +813,19 @@ export class AccountsService {
 
       return { id: updated.id, status: updated.status };
     });
+  }
+
+  private async assertUserEmailVerified(userId: string, actionLabel: string): Promise<void> {
+    if (!this.prisma.user?.findUnique) {
+      return;
+    }
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, emailVerifiedAt: true },
+    });
+    if (user && !user.emailVerifiedAt) {
+      throw new ForbiddenException(`Email verification is required before ${actionLabel}.`);
+    }
   }
 
   private async applyPermissionOverrides(

@@ -37,12 +37,27 @@ export class HttpExceptionFilter implements ExceptionFilter {
         ? (exceptionResponse as { message: unknown }).message
         : exceptionResponse;
 
+    const extra: Record<string, unknown> = {};
+    if (typeof exceptionResponse === 'object' && exceptionResponse !== null) {
+      const obj = exceptionResponse as Record<string, unknown>;
+      if (typeof obj.code === 'string') {
+        extra.code = obj.code;
+      }
+      if (typeof obj.requiresEmailVerification === 'boolean') {
+        extra.requiresEmailVerification = obj.requiresEmailVerification;
+      }
+      if (typeof obj.email === 'string') {
+        extra.email = obj.email;
+      }
+    }
+
     response.status(status).json({
       success: false,
       statusCode: status,
       timestamp: new Date().toISOString(),
       path: request.url,
       error: message,
+      ...extra,
     });
   }
 }

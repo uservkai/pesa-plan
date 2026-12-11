@@ -88,14 +88,63 @@ export class ForgotPasswordDto {
 }
 
 export class ResetPasswordDto {
-  @ApiProperty()
+  @ApiProperty({ example: 'amina@example.com' })
+  @IsEmail()
+  @MaxLength(255)
+  email!: string;
+
+  @ApiProperty({ example: '123456', description: '6-digit password reset code' })
   @IsString()
-  @IsNotEmpty()
-  token!: string;
+  @Matches(/^\d{6}$/, { message: 'Reset code must be a 6-digit number.' })
+  code!: string;
 
   @ApiProperty({ minLength: 8, maxLength: 128 })
   @IsString()
   @MinLength(8)
   @MaxLength(128)
   newPassword!: string;
+}
+
+export class VerifyEmailDto {
+  @ApiProperty({ example: 'amina@example.com' })
+  @IsEmail()
+  @MaxLength(255)
+  email!: string;
+
+  @ApiProperty({ example: '123456', description: '6-digit one-time verification code' })
+  @IsString()
+  @Matches(/^\d{6}$/, { message: 'Verification code must be a 6-digit number.' })
+  code!: string;
+}
+
+export class ResendVerificationDto {
+  @ApiProperty({ example: 'amina@example.com' })
+  @IsEmail()
+  @MaxLength(255)
+  email!: string;
+}
+
+export class RequestEmailChangeDto {
+  @ApiProperty({ example: 'CurrentPass123!' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(128)
+  currentPassword!: string;
+
+  @ApiProperty({ example: 'amina.new@example.com' })
+  @IsEmail()
+  @MaxLength(255)
+  newEmail!: string;
+}
+
+export class ConfirmEmailChangeDto {
+  @ApiProperty({ example: 'amina.new@example.com' })
+  @IsEmail()
+  @MaxLength(255)
+  newEmail!: string;
+
+  @ApiProperty({ example: '123456', description: '6-digit one-time verification code' })
+  @IsString()
+  @Matches(/^\d{6}$/, { message: 'Verification code must be a 6-digit number.' })
+  code!: string;
 }

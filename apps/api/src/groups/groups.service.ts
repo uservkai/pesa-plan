@@ -39,6 +39,7 @@ export class GroupsService {
   ) {}
 
   async createGroup(userId: string, dto: CreateGroupDto) {
+    await this.assertUserEmailVerified(userId, 'creating a group');
     await this.rbacService.ensureSystemRolesAndPermissions();
     const ownerRole = await this.prisma.role.findUnique({ where: { code: 'OWNER' } });
     if (!ownerRole || ownerRole.scope !== RoleScope.GROUP) {
@@ -860,11 +861,17 @@ export class GroupsService {
   async acceptInvitation(invitationId: string, userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, email: true, phone: true },
+      select: { id: true, email: true, phone: true, emailVerifiedAt: true },
     });
 
     if (!user) {
       throw new NotFoundException('User not found.');
+    }
+
+    if (!user.emailVerifiedAt) {
+      throw new ForbiddenException(
+        'Email verification is required before accepting group invitations.',
+      );
     }
 
     const invitation = await this.prisma.groupInvitation.findUnique({
@@ -987,6 +994,7 @@ export class GroupsService {
   }
 
   async requestJoinByCode(userId: string, dto: JoinByCodeDto) {
+    await this.assertUserEmailVerified(userId, 'joining a group');
     const code = dto.inviteCode.trim().toUpperCase();
     const invitation = await this.prisma.groupInvitation.findUnique({
       where: { inviteCode: code },
@@ -1100,6 +1108,8 @@ export class GroupsService {
       throw new NotFoundException('Pending membership request not found.');
     }
 
+    await this.assertUserEmailVerified(reqRecord.userId, 'joining a group');
+
     return this.prisma.$transaction(async (tx) => {
       await tx.membershipRequest.update({
         where: { id: reqRecord.id },
@@ -1172,6 +1182,8 @@ export class GroupsService {
       throw new NotFoundException('Pending membership request not found.');
     }
 
+    await this.assertUserEmailVerified(reqRecord.userId, 'joining a group');
+
     return this.prisma.$transaction(async (tx) => {
       const updated = await tx.membershipRequest.update({
         where: { id: reqRecord.id },
@@ -1232,6 +1244,19 @@ export class GroupsService {
   private generateInviteCode(): string {
     const raw = crypto.randomBytes(4).toString('hex').toUpperCase();
     return `PP-${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
+  }
+
+  private async assertUserEmailVerified(userId: string, actionLabel: string): Promise<void> {
+    if (!this.prisma.user?.findUnique) {
+      return;
+    }
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, emailVerifiedAt: true },
+    });
+    if (user && !user.emailVerifiedAt) {
+      throw new ForbiddenException(`Email verification is required before ${actionLabel}.`);
+    }
   }
 
   private async generateUniqueSlug(name: string): Promise<string> {

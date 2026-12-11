@@ -167,6 +167,7 @@ describe('GroupsService', () => {
       id: 'user-2',
       email: 'invited@example.com',
       phone: null,
+      emailVerifiedAt: new Date(),
     });
     prisma.groupInvitation.findUnique.mockResolvedValue({
       id: 'inv-1',
@@ -295,6 +296,27 @@ describe('GroupsService', () => {
       service.updateMemberPosition('grp-1', 'gm-owner', 'user-chair', chairCtx, {
         officialPosition: OfficialPosition.TREASURER,
       }),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('prevents unverified users from creating groups, joining by code, or accepting invitations', async () => {
+    prisma.user.findUnique.mockResolvedValue({
+      id: 'user-unverified',
+      email: 'unverified@example.com',
+      phone: null,
+      emailVerifiedAt: null,
+    });
+
+    await expect(
+      service.createGroup('user-unverified', { name: 'Unverified Group' }),
+    ).rejects.toThrow(ForbiddenException);
+
+    await expect(
+      service.requestJoinByCode('user-unverified', { inviteCode: 'ABC123' }),
+    ).rejects.toThrow(ForbiddenException);
+
+    await expect(
+      service.acceptInvitation('inv-1', 'user-unverified'),
     ).rejects.toThrow(ForbiddenException);
   });
 });

@@ -450,4 +450,40 @@ describe('AccountsService', () => {
     prisma.groupMembership.findUnique.mockResolvedValueOnce(null);
     await expect(service.listGroupAccounts('grp-1', 'outsider')).resolves.toEqual([]);
   });
+
+  it('prevents unverified users from creating or participating in financial accounts', async () => {
+    (prisma as unknown as Record<string, unknown>).user = {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 'user-unverified',
+        emailVerifiedAt: null,
+      }),
+    };
+
+    await expect(
+      service.createAccount('grp-1', 'user-unverified', {
+        name: 'Blocked Account',
+        accountType: AccountType.FUNDRAISING,
+      }),
+    ).rejects.toThrow(/Email verification is required/i);
+
+    const ctx: ActiveAccountContext = {
+      membershipId: 'am-1',
+      accountId: 'acct-1',
+      groupId: 'grp-1',
+      accountStatus: 'ACTIVE',
+      accountType: 'FUNDRAISING',
+      currency: 'KES',
+      roleId: 'r-1',
+      roleCode: 'OWNER',
+      roleName: 'Group Owner',
+      permissions: ['MANAGE_MEMBERS'],
+    };
+
+    await expect(
+      service.addAccountMember('acct-1', 'actor-1', ctx, {
+        userId: 'user-unverified',
+        roleCode: 'MEMBER',
+      }),
+    ).rejects.toThrow(/Email verification is required/i);
+  });
 });
