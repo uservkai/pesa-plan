@@ -134,7 +134,7 @@ export class AuthService {
     const email = dto.email.trim().toLowerCase();
     const user = await this.prisma.user.findUnique({ where: { email } });
 
-    if (!user || user.deletedAt !== null) {
+    if (!user || user.deletedAt !== null || user.status === UserStatus.DELETED) {
       throw new UnauthorizedException('Invalid email or password.');
     }
 
@@ -149,6 +149,12 @@ export class AuthService {
         userAgent: meta.userAgent,
       });
       throw new UnauthorizedException('Invalid email or password.');
+    }
+
+    if (user.status === UserStatus.PENDING_DELETION) {
+      throw new UnauthorizedException(
+        'Your account is scheduled for deletion. Cancel the deletion request to sign in again.',
+      );
     }
 
     if (user.status !== UserStatus.ACTIVE) {

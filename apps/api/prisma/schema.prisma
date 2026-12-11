@@ -21,6 +21,8 @@ enum UserStatus {
   ACTIVE
   INACTIVE
   SUSPENDED
+  PENDING_DELETION
+  DELETED
 }
 
 enum GroupStatus {
@@ -437,9 +439,12 @@ model User {
   mfaMethod       String?    @db.VarChar(32)
   timezone        String     @default("Africa/Nairobi") @db.VarChar(64)
   lastLoginAt     DateTime?  @db.Timestamptz(3)
-  createdAt       DateTime   @default(now()) @db.Timestamptz(3)
-  updatedAt       DateTime   @updatedAt @db.Timestamptz(3)
-  deletedAt       DateTime?  @db.Timestamptz(3)
+  createdAt            DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime   @updatedAt @db.Timestamptz(3)
+  deletedAt            DateTime?  @db.Timestamptz(3)
+  deletionRequestedAt  DateTime?  @db.Timestamptz(3)
+  deletionScheduledFor DateTime?  @db.Timestamptz(3)
+  deletionCancelledAt  DateTime?  @db.Timestamptz(3)
 
   sessions                   UserSession[]
   passwordResetTokens        PasswordResetToken[]
@@ -502,6 +507,7 @@ model User {
 
   @@index([status])
   @@index([deletedAt])
+  @@index([status, deletionScheduledFor])
 }
 
 model UserSession {
