@@ -22,7 +22,18 @@ export interface AppConfiguration {
     host: string;
     port: number;
     secure: boolean;
+    user: string;
+    pass: string;
     from: string;
+  };
+  emailVerification: {
+    otpTtlMinutes: number;
+    resendCooldownSeconds: number;
+    maxAttempts: number;
+  };
+  auth: {
+    allowDevDemoBypass: boolean;
+    devDemoEmails: string[];
   };
 }
 
@@ -66,10 +77,32 @@ export default (): AppConfiguration => {
       region: process.env.STORAGE_REGION ?? 'af-south-1',
     },
     smtp: {
-      host: process.env.SMTP_HOST ?? '',
+      host: process.env.SMTP_HOST?.trim() ?? '',
       port: Number.parseInt(process.env.SMTP_PORT ?? '587', 10),
       secure: process.env.SMTP_SECURE === 'true',
-      from: process.env.SMTP_FROM ?? 'no-reply@pesa-plan.local',
+      user: process.env.SMTP_USER?.trim() ?? '',
+      pass: process.env.SMTP_PASS ?? '',
+      from: process.env.SMTP_FROM?.trim() || 'no-reply@pesa-plan.local',
+    },
+    emailVerification: {
+      otpTtlMinutes: Number.parseInt(process.env.EMAIL_VERIFICATION_TTL_MINUTES ?? '15', 10),
+      resendCooldownSeconds: Number.parseInt(
+        process.env.EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS ?? '60',
+        10,
+      ),
+      maxAttempts: Number.parseInt(process.env.EMAIL_VERIFICATION_MAX_ATTEMPTS ?? '5', 10),
+    },
+    auth: {
+      // Development/test demo bypass is NEVER permitted in production.
+      allowDevDemoBypass:
+        nodeEnv !== 'production' && process.env.ALLOW_DEV_DEMO_BYPASS === 'true',
+      devDemoEmails:
+        nodeEnv !== 'production'
+          ? (process.env.DEV_DEMO_EMAILS ?? '')
+              .split(',')
+              .map((e) => e.trim().toLowerCase())
+              .filter(Boolean)
+          : [],
     },
   };
 };
