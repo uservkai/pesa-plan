@@ -37,6 +37,7 @@ import type {
   ReconciliationPolicy,
   ReconciliationSessionDetail,
   ReconciliationSessionItem,
+  RegisterResponse,
   RoleSummary,
   SavingsSummary,
   ShareSummary,
@@ -61,6 +62,9 @@ export class ApiError extends Error {
   constructor(
     public readonly status: number,
     message: string,
+    public readonly code?: string,
+    public readonly requiresEmailVerification?: boolean,
+    public readonly email?: string,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -82,20 +86,45 @@ function getBaseUrl(): string {
   return getApiBaseUrl().replace(/\/+$/, '');
 }
 
-async function parseErrorMessage(response: Response): Promise<string> {
+async function parseErrorPayload(response: Response): Promise<{
+  message: string;
+  code?: string;
+  requiresEmailVerification?: boolean;
+  email?: string;
+}> {
   try {
-    const body = (await response.json()) as { error?: unknown; message?: unknown };
+    const body = (await response.json()) as {
+      error?: unknown;
+      message?: unknown;
+      code?: unknown;
+      requiresEmailVerification?: unknown;
+      email?: unknown;
+    };
     const raw = body.error ?? body.message;
+    let message = `Request failed with HTTP ${response.status}`;
     if (Array.isArray(raw)) {
-      return raw.join(', ');
+      message = raw.join(', ');
+    } else if (typeof raw === 'string' && raw.trim()) {
+      message = raw;
     }
-    if (typeof raw === 'string' && raw.trim()) {
-      return raw;
-    }
+    return {
+      message,
+      code: typeof body.code === 'string' ? body.code : undefined,
+      requiresEmailVerification:
+        typeof body.requiresEmailVerification === 'boolean'
+          ? body.requiresEmailVerification
+          : undefined,
+      email: typeof body.email === 'string' ? body.email : undefined,
+    };
   } catch {
     // ignore JSON parse errors
   }
-  return `Request failed with HTTP ${response.status}`;
+  return { message: `Request failed with HTTP ${response.status}` };
+}
+
+async function parseErrorMessage(response: Response): Promise<string> {
+  const payload = await parseErrorPayload(response);
+  return payload.message;
 }
 
 async function tryRefreshAccessToken(): Promise<string | null> {
@@ -152,7 +181,14 @@ export async function apiRequest<T>(
   }
 
   if (!response.ok) {
-    throw new ApiError(response.status, await parseErrorMessage(response));
+    const err = await parseErrorPayload(response);
+    throw new ApiError(
+      response.status,
+      err.message,
+      err.code,
+      err.requiresEmailVerification,
+      err.email,
+    );
   }
 
   if (response.status === 204) {
@@ -173,11 +209,46 @@ export const authApi = {
     phone?: string;
     password: string;
     timezone?: string;
-  }): Promise<AuthResponse> {
-    return apiRequest<AuthResponse>('/auth/register', {
+  }): Promise<RegisterResponse> {
+    return apiRequest<RegisterResponse>('/auth/register', {
       method: 'POST',
       body: JSON.stringify(payload),
       skipAuthRefresh: true,
+    });
+  },
+  verifyEmail(payload: {
+    email: string;
+    code: string;
+  }): Promise<{ verified: boolean; message: string }> {
+    return apiRequest<{ verified: boolean; message: string }>('/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      skipAuthRefresh: true,
+    });
+  },
+  resendVerification(payload: { email: string }): Promise<{ message: string }> {
+    return apiRequest<{ message: string }>('/auth/resend-verification', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      skipAuthRefresh: true,
+    });
+  },
+  requestEmailChange(payload: {
+    currentPassword: string;
+    newEmail: string;
+  }): Promise<{ pendingEmail: string; message: string }> {
+    return apiRequest<{ pendingEmail: string; message: string }>('/auth/email-change/request', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  confirmEmailChange(payload: {
+    newEmail: string;
+    code: string;
+  }): Promise<{ user: UserProfile; message: string }> {
+    return apiRequest<{ user: UserProfile; message: string }>('/auth/email-change/confirm', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   },
   login(payload: { email: string; password: string }): Promise<AuthResponse> {
@@ -213,6 +284,24 @@ export const authApi = {
     return apiRequest('/auth/change-password', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+  forgotPassword(payload: { email: string }): Promise<{ message: string }> {
+    return apiRequest<{ message: string }>('/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      skipAuthRefresh: true,
+    });
+  },
+  resetPassword(payload: {
+    email: string;
+    code: string;
+    newPassword: string;
+  }): Promise<{ message: string }> {
+    return apiRequest<{ message: string }>('/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      skipAuthRefresh: true,
     });
   },
 };

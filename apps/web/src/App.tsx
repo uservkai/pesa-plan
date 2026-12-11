@@ -10,6 +10,7 @@ import { ContactPage } from './pages/ContactPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { FaqPage } from './pages/FaqPage';
 import { FeaturesPage } from './pages/FeaturesPage';
+import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
 import { GroupDetailPage } from './pages/GroupDetailPage';
 import { GroupsPage } from './pages/GroupsPage';
 import { HowItWorksPage } from './pages/HowItWorksPage';
@@ -22,6 +23,7 @@ import { RegisterPage } from './pages/RegisterPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { TermsPage } from './pages/TermsPage';
 import { TransactionsPage } from './pages/TransactionsPage';
+import { VerifyEmailPage } from './pages/VerifyEmailPage';
 
 function ProtectedLayout({ children }: { children: ReactNode }) {
   const { user, initializing } = useAuth();
@@ -81,10 +83,26 @@ export function App() {
           }
         />
         <Route
+          path="/forgot-password"
+          element={
+            <GuestOnlyRoute>
+              <ForgotPasswordPage />
+            </GuestOnlyRoute>
+          }
+        />
+        <Route
           path="/register"
           element={
             <GuestOnlyRoute>
               <RegisterPage />
+            </GuestOnlyRoute>
+          }
+        />
+        <Route
+          path="/verify-email"
+          element={
+            <GuestOnlyRoute>
+              <VerifyEmailPage />
             </GuestOnlyRoute>
           }
         />
