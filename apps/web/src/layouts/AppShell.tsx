@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { NavLink } from 'react-router-dom';
+import { Link, NavLink, useLocation } from 'react-router-dom';
+import { CloseIcon, MenuIcon } from '../components/public/PublicIcons';
 import { useAuth } from '../context/AuthContext';
 import { notificationsApi } from '../services/apiClient';
 
@@ -20,8 +21,24 @@ const NAV_ITEMS = [
 
 export function AppShell({ children }: AppShellProps) {
   const { user, groups, activeGroup, switchGroup, logout } = useAuth();
+  const location = useLocation();
   const [unreadCount, setUnreadCount] = useState(0);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setMobileNavOpen(false);
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mobileNavOpen]);
 
   useEffect(() => {
     if (!user) return;
@@ -41,18 +58,37 @@ export function AppShell({ children }: AppShellProps) {
 
   return (
     <div className="app-shell">
+      {mobileNavOpen && (
+        <div
+          className="mobile-nav-backdrop"
+          aria-hidden="true"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+
       <aside
+        id="app-sidebar-nav"
         className={`sidebar${mobileNavOpen ? ' is-open' : ''}`}
         aria-label="Primary navigation"
       >
-        <div className="brand">
-          <div className="brand-mark" aria-hidden="true">
-            PP
+        <div className="sidebar-head">
+          <div className="brand">
+            <div className="brand-mark" aria-hidden="true">
+              PP
+            </div>
+            <div>
+              <div className="brand-title">Pesa-plan</div>
+              <div className="brand-subtitle">Accountability Platform</div>
+            </div>
           </div>
-          <div>
-            <div className="brand-title">Pesa-plan</div>
-            <div className="brand-subtitle">Accountability Platform</div>
-          </div>
+          <button
+            type="button"
+            className="mobile-nav-close"
+            aria-label="Close navigation menu"
+            onClick={() => setMobileNavOpen(false)}
+          >
+            <CloseIcon className="mobile-nav-icon" />
+          </button>
         </div>
 
         <nav className="nav-list">
@@ -87,12 +123,21 @@ export function AppShell({ children }: AppShellProps) {
               type="button"
               className="btn btn-secondary btn-sm mobile-nav-toggle"
               aria-expanded={mobileNavOpen}
-              aria-label="Toggle navigation menu"
+              aria-controls="app-sidebar-nav"
+              aria-label={mobileNavOpen ? 'Close navigation menu' : 'Open navigation menu'}
               onClick={() => setMobileNavOpen((prev) => !prev)}
             >
-              {mobileNavOpen ? 'Close Menu' : 'Menu'}
+              {mobileNavOpen ? (
+                <CloseIcon className="mobile-nav-icon" />
+              ) : (
+                <MenuIcon className="mobile-nav-icon" />
+              )}
+              <span>Menu</span>
             </button>
-            <div>
+            <div className="topbar-brand-mark" aria-hidden="true">
+              PP
+            </div>
+            <div className="topbar-title-wrap">
               <h1 className="topbar-title">
                 {activeGroup ? activeGroup.name : 'Pesa-plan Workspace'}
               </h1>
@@ -133,6 +178,15 @@ export function AppShell({ children }: AppShellProps) {
         </header>
 
         <main className="content">{children}</main>
+
+        <footer className="app-footer" aria-label="Application footer">
+          <span className="app-footer-copy">© 2026 Pesa-plan</span>
+          <nav className="app-footer-links" aria-label="Legal and support">
+            <Link to="/privacy-policy">Privacy Policy</Link>
+            <Link to="/terms">Terms of Service</Link>
+            <Link to="/contact">Help / Contact</Link>
+          </nav>
+        </footer>
       </div>
     </div>
   );

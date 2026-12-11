@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { PasswordInput } from '../components/PasswordInput';
 import { useAuth } from '../context/AuthContext';
 import { PublicLayout } from '../layouts/PublicLayout';
+import { usersApi } from '../services/apiClient';
 
 export function LoginPage() {
   const { login } = useAuth();
@@ -11,11 +12,18 @@ export function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [cancellingDeletion, setCancellingDeletion] = useState(false);
+
+  const isPendingDeletionError = Boolean(
+    error && error.toLowerCase().includes('scheduled for deletion'),
+  );
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     setError(null);
+    setNotice(null);
 
     if (!email.trim() || !password) {
       setError('Please enter both your email address and password.');
@@ -30,6 +38,23 @@ export function LoginPage() {
       setError(err instanceof Error ? err.message : 'Unable to sign in.');
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleCancelDeletion() {
+    setError(null);
+    setNotice(null);
+    setCancellingDeletion(true);
+    try {
+      const res = await usersApi.cancelDeletion({
+        email: email.trim(),
+        password,
+      });
+      setNotice(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to cancel deletion request.');
+    } finally {
+      setCancellingDeletion(false);
     }
   }
 
@@ -49,9 +74,27 @@ export function LoginPage() {
             </div>
           </div>
 
+          {notice && (
+            <div className="status-banner status-success" role="status">
+              {notice}
+            </div>
+          )}
+
           {error && (
             <div className="status-banner status-error" role="alert">
-              {error}
+              <p style={{ margin: 0 }}>{error}</p>
+              {isPendingDeletionError && (
+                <div style={{ marginTop: '0.6rem' }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={cancellingDeletion}
+                    onClick={() => void handleCancelDeletion()}
+                  >
+                    {cancellingDeletion ? 'Cancelling…' : 'Cancel Pending Deletion Request'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
