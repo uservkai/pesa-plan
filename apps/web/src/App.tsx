@@ -1,4 +1,5 @@
 import { Navigate, Outlet, Route, Routes } from 'react-router-dom';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { ScrollToTop } from './components/public/ScrollToTop';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AppShell } from './layouts/AppShell';
@@ -64,8 +65,9 @@ function GuestOnlyRoute() {
 
 export function App() {
   return (
-    <AuthProvider>
-      <ScrollToTop />
+    <ErrorBoundary>
+      <AuthProvider>
+        <ScrollToTop />
       <Routes>
         <Route path="/" element={<LandingPage />} />
         <Route path="/about" element={<AboutPage />} />
@@ -92,7 +94,8 @@ export function App() {
           <Route path="/notifications" element={<NotificationsPage />} />
         </Route>
       </Routes>
-    </AuthProvider>
+      </AuthProvider>
+    </ErrorBoundary>
   );
 }
 

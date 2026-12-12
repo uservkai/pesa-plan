@@ -17,12 +17,18 @@ export interface AppConfiguration {
     maxFileSizeBytes: number;
     bucket: string;
     region: string;
+    endpoint: string;
+    accessKeyId: string;
+    secretAccessKey: string;
   };
   smtp: {
     host: string;
     port: number;
     secure: boolean;
     from: string;
+  };
+  monitoring: {
+    alertWebhookUrl: string;
   };
 }
 
@@ -37,6 +43,30 @@ export default (): AppConfiguration => {
 
   if (nodeEnv === 'production' && (!accessSecret || !refreshSecret)) {
     throw new Error('JWT_SECRET and JWT_REFRESH_SECRET must be configured in production.');
+  }
+
+  const rawStorageProvider = (process.env.STORAGE_PROVIDER ?? '').trim().toLowerCase();
+  const storageProvider: 'local' | 's3' =
+    rawStorageProvider === 's3' || rawStorageProvider === 'r2' ? 's3' : 'local';
+  const storageBucket = (process.env.STORAGE_BUCKET ?? 'pesa-plan-documents').trim();
+  const storageRegion = (process.env.STORAGE_REGION ?? 'auto').trim();
+  const storageEndpoint = (process.env.STORAGE_ENDPOINT ?? '').trim();
+  const storageAccessKeyId = (process.env.STORAGE_ACCESS_KEY_ID ?? '').trim();
+  const storageSecretAccessKey = (process.env.STORAGE_SECRET_ACCESS_KEY ?? '').trim();
+
+  if (nodeEnv === 'production' && storageProvider !== 's3') {
+    throw new Error(
+      'STORAGE_PROVIDER must be set to "s3" or "r2" in production; local filesystem storage is not permitted.',
+    );
+  }
+
+  if (
+    storageProvider === 's3' &&
+    (!storageBucket || !storageEndpoint || !storageAccessKeyId || !storageSecretAccessKey)
+  ) {
+    throw new Error(
+      'STORAGE_BUCKET, STORAGE_ENDPOINT, STORAGE_ACCESS_KEY_ID, and STORAGE_SECRET_ACCESS_KEY must be configured when STORAGE_PROVIDER is s3/r2.',
+    );
   }
 
   return {
@@ -59,17 +89,23 @@ export default (): AppConfiguration => {
       refreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN ?? '7d',
     },
     storage: {
-      provider: process.env.STORAGE_PROVIDER === 's3' ? 's3' : 'local',
+      provider: storageProvider,
       localDir: process.env.STORAGE_LOCAL_DIR ?? './storage/private',
       maxFileSizeBytes: Number.parseInt(process.env.STORAGE_MAX_FILE_SIZE_BYTES ?? '10485760', 10),
-      bucket: process.env.STORAGE_BUCKET ?? 'pesa-plan-documents',
-      region: process.env.STORAGE_REGION ?? 'af-south-1',
+      bucket: storageBucket,
+      region: storageRegion,
+      endpoint: storageEndpoint,
+      accessKeyId: storageAccessKeyId,
+      secretAccessKey: storageSecretAccessKey,
     },
     smtp: {
       host: process.env.SMTP_HOST ?? '',
       port: Number.parseInt(process.env.SMTP_PORT ?? '587', 10),
       secure: process.env.SMTP_SECURE === 'true',
       from: process.env.SMTP_FROM ?? 'no-reply@pesa-plan.local',
+    },
+    monitoring: {
+      alertWebhookUrl: (process.env.ALERT_WEBHOOK_URL ?? '').trim(),
     },
   };
 };

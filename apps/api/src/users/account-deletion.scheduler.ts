@@ -1,4 +1,5 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
+import { MonitoringService } from '../monitoring/monitoring.service';
 import { UsersService } from './users.service';
 
 const DELETION_SWEEP_INTERVAL_MS = 60 * 60 * 1000; // Hourly sweep
@@ -9,7 +10,10 @@ export class AccountDeletionScheduler implements OnModuleInit, OnModuleDestroy {
   private timer: ReturnType<typeof setInterval> | null = null;
   private running = false;
 
-  constructor(private readonly usersService: UsersService) {}
+  constructor(
+    private readonly usersService: UsersService,
+    @Optional() private readonly monitoringService?: MonitoringService,
+  ) {}
 
   onModuleInit(): void {
     if (process.env.NODE_ENV === 'test') {
@@ -50,6 +54,12 @@ export class AccountDeletionScheduler implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.error(`Account deletion sweep failed: ${message}`);
+      this.monitoringService?.reportError({
+        event: 'SCHEDULED_JOB_FAILED',
+        severity: 'error',
+        message: `Account deletion sweep failed: ${message}`,
+        context: { job: 'AccountDeletionScheduler' },
+      });
       return { processed: 0, skipped: 0 };
     } finally {
       this.running = false;

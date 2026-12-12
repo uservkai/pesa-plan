@@ -14,20 +14,18 @@ import {
   ReconciliationMatchType,
   ReconciliationSessionStatus,
   StatementImportStatus,
-  StorageProvider,
   TransactionDirection,
   TransactionStatus,
   VerificationStatus,
 } from '@prisma/client';
 import Decimal from 'decimal.js';
-import { createHash, randomUUID } from 'node:crypto';
-import * as fs from 'node:fs/promises';
-import * as path from 'node:path';
+import { createHash } from 'node:crypto';
 import { AuditService } from '../audit/audit.service';
 import { formatMoneyString, toDecimal } from '../common/money/money.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ActiveAccountContext } from '../rbac/rbac.service';
+import { StorageService } from '../storage/storage.service';
 import {
   CompleteReconciliationDto,
   ConfirmImportDto,
@@ -52,6 +50,7 @@ export class ReconciliationService {
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
     private readonly configService: ConfigService,
+    private readonly storageService: StorageService,
     @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
@@ -142,7 +141,17 @@ export class ReconciliationService {
       };
     });
 
-    const storageKey = await this.storePrivateFile(accountId, file.originalname, file.buffer);
+    const contentType =
+      file.mimetype ||
+      (format === 'CSV'
+        ? 'text/csv'
+        : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    const storageKey = this.storageService.generateStatementKey(accountId, file.originalname);
+    const stored = await this.storageService.putObject({
+      key: storageKey,
+      body: file.buffer,
+      contentType,
+    });
 
     const openingBalance =
       dto.openingBalance !== undefined
@@ -153,68 +162,77 @@ export class ReconciliationService {
         ? new Prisma.Decimal(toDecimal(dto.closingBalance).toFixed(4))
         : null;
 
-    const statement = await this.prisma.$transaction(
-      async (tx) => {
-        const uploadedFile = await tx.uploadedFile.create({
-          data: {
-            groupId: context.groupId,
-            financialAccountId: accountId,
-            uploadedById: actorUserId,
-            originalName: file.originalname.slice(0, 255),
-            storageProvider: StorageProvider.LOCAL,
-            storageKey,
-            mimeType: file.mimetype || (format === 'CSV' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
-            sizeBytes: file.size,
-            checksumSha256: fileHash,
-            isConfidential: true,
-          },
-        });
+    let statement;
+    try {
+      statement = await this.prisma.$transaction(
+        async (tx) => {
+          const uploadedFile = await tx.uploadedFile.create({
+            data: {
+              groupId: context.groupId,
+              financialAccountId: accountId,
+              uploadedById: actorUserId,
+              originalName: file.originalname.slice(0, 255),
+              storageProvider: stored.provider,
+              storageKey: stored.key,
+              mimeType: contentType,
+              sizeBytes: file.size,
+              checksumSha256: fileHash,
+              isConfidential: true,
+            },
+          });
 
-        const createdStmt = await tx.externalStatement.create({
-          data: {
-            financialAccountId: accountId,
-            uploadedFileId: uploadedFile.id,
-            sourceType: dto.sourceType,
-            fileFormat: format,
-            fileHash,
-            columnMapping: (mapping ?? Prisma.JsonNull) as Prisma.InputJsonValue,
-            openingBalance,
-            closingBalance,
-            importedById: actorUserId,
-            status:
-              parsed.rows.length > 0
-                ? StatementImportStatus.PREVIEWED
-                : StatementImportStatus.FAILED,
-          },
-          include: {
-            uploadedFile: { select: { id: true, originalName: true, sizeBytes: true } },
-            importedBy: { select: { id: true, fullName: true, email: true } },
-          },
-        });
-
-        await this.auditService.log(
-          {
-            actorUserId,
-            groupId: context.groupId,
-            financialAccountId: accountId,
-            action: 'STATEMENT_UPLOADED',
-            resourceType: 'ExternalStatement',
-            resourceId: createdStmt.id,
-            newValues: {
-              originalName: file.originalname,
+          const createdStmt = await tx.externalStatement.create({
+            data: {
+              financialAccountId: accountId,
+              uploadedFileId: uploadedFile.id,
               sourceType: dto.sourceType,
               fileFormat: format,
-              validRows: parsed.rows.length,
-              errorRows: parsed.errors.length,
+              fileHash,
+              columnMapping: (mapping ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+              openingBalance,
+              closingBalance,
+              importedById: actorUserId,
+              status:
+                parsed.rows.length > 0
+                  ? StatementImportStatus.PREVIEWED
+                  : StatementImportStatus.FAILED,
             },
-          },
-          tx,
-        );
+            include: {
+              uploadedFile: { select: { id: true, originalName: true, sizeBytes: true } },
+              importedBy: { select: { id: true, fullName: true, email: true } },
+            },
+          });
 
-        return createdStmt;
-      },
-      { maxWait: 10000, timeout: 20000 },
-    );
+          await this.auditService.log(
+            {
+              actorUserId,
+              groupId: context.groupId,
+              financialAccountId: accountId,
+              action: 'STATEMENT_UPLOADED',
+              resourceType: 'ExternalStatement',
+              resourceId: createdStmt.id,
+              newValues: {
+                originalName: file.originalname,
+                sourceType: dto.sourceType,
+                fileFormat: format,
+                validRows: parsed.rows.length,
+                errorRows: parsed.errors.length,
+              },
+            },
+            tx,
+          );
+
+          return createdStmt;
+        },
+        { maxWait: 10000, timeout: 20000 },
+      );
+    } catch (error) {
+      await this.storageService.deleteObjectQuietly({
+        key: stored.key,
+        provider: stored.provider,
+      });
+      throw error;
+    }
 
     return {
       statement,
@@ -246,7 +264,10 @@ export class ReconciliationService {
       throw new ConflictException('Statement has already been imported.');
     }
 
-    const buffer = await this.readPrivateFile(statement.uploadedFile.storageKey);
+    const buffer = await this.storageService.getObject({
+      key: statement.uploadedFile.storageKey,
+      provider: statement.uploadedFile.storageProvider,
+    });
     const mapping =
       this.parseColumnMappingJson(dto.columnMapping) ??
       (statement.columnMapping as ColumnMapping | undefined) ??
@@ -385,7 +406,10 @@ export class ReconciliationService {
     if (!stmt) {
       throw new NotFoundException('External statement not found.');
     }
-    const buffer = await this.readPrivateFile(stmt.uploadedFile.storageKey);
+    const buffer = await this.storageService.getObject({
+      key: stmt.uploadedFile.storageKey,
+      provider: stmt.uploadedFile.storageProvider,
+    });
     return {
       buffer,
       fileName: stmt.uploadedFile.originalName,
@@ -1289,30 +1313,6 @@ export class ReconciliationService {
         direction,
       };
     });
-  }
-
-  private async storePrivateFile(
-    accountId: string,
-    originalName: string,
-    buffer: Buffer,
-  ): Promise<string> {
-    const baseDir = this.configService.get<string>('storage.localDir', './storage/private');
-    const ext = path.extname(originalName).toLowerCase() || '.dat';
-    const relativeKey = path.join('statements', accountId, `${randomUUID()}${ext}`);
-    const fullPath = path.resolve(baseDir, relativeKey);
-    await fs.mkdir(path.dirname(fullPath), { recursive: true });
-    await fs.writeFile(fullPath, buffer);
-    return relativeKey;
-  }
-
-  private async readPrivateFile(storageKey: string): Promise<Buffer> {
-    const baseDir = this.configService.get<string>('storage.localDir', './storage/private');
-    const fullPath = path.resolve(baseDir, storageKey);
-    try {
-      return await fs.readFile(fullPath);
-    } catch {
-      throw new NotFoundException('Stored statement file could not be located.');
-    }
   }
 
   private parseColumnMappingJson(raw?: string): ColumnMapping | undefined {

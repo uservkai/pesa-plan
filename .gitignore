@@ -25,8 +25,8 @@ apps/web/dist/
 apps/api/src/generated/
 
 # Local private file uploads (dev storage)
-storage/
-uploads/
+/storage/
+/uploads/
 apps/api/storage/
 apps/api/uploads/
 

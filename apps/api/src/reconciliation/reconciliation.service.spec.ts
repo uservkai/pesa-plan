@@ -11,6 +11,7 @@ import {
   StatementFileFormat,
   StatementImportStatus,
   StatementSourceType,
+  StorageProvider,
   TransactionDirection,
   VerificationStatus,
 } from '@prisma/client';
@@ -20,6 +21,7 @@ import * as path from 'node:path';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ActiveAccountContext } from '../rbac/rbac.service';
+import { StorageService } from '../storage/storage.service';
 import { ReconciliationService } from './reconciliation.service';
 
 describe('ReconciliationService', () => {
@@ -40,6 +42,7 @@ describe('ReconciliationService', () => {
   };
   let auditService: { log: jest.Mock };
   let configService: { get: jest.Mock };
+  let storageService: StorageService;
 
   const activeCtx: ActiveAccountContext = {
     membershipId: 'am-1',
@@ -84,16 +87,19 @@ describe('ReconciliationService', () => {
     auditService = { log: jest.fn().mockResolvedValue(undefined) };
     configService = {
       get: jest.fn((key: string, fallback?: unknown) => {
+        if (key === 'storage.provider') return 'local';
         if (key === 'storage.localDir') return tmpStorageDir;
         if (key === 'storage.maxFileSizeBytes') return 10 * 1024 * 1024;
         return fallback;
       }),
     };
+    storageService = new StorageService(configService as unknown as ConfigService);
 
     service = new ReconciliationService(
       prisma as unknown as PrismaService,
       auditService as unknown as AuditService,
       configService as unknown as ConfigService,
+      storageService,
     );
   });
 
@@ -487,5 +493,171 @@ describe('ReconciliationService', () => {
     const csv = await service.exportSessionReportCsv(accountId, 'sess-1');
     expect(csv).toContain('SECTION,KEY_OR_DATE,REFERENCE,DESCRIPTION,DIRECTION,AMOUNT,STATUS');
     expect(csv).toContain('PARTIALLY_RECONCILED');
+  });
+
+  it('stores statement in private S3/R2 storage with unpredictable key and supports authorized download', async () => {
+    const csv =
+      'Completion Time,Receipt No.,Details,Paid In,Withdrawn\n' +
+      '2026-12-05T10:00:00Z,REF-R2-1,Contribution,2500.00,\n';
+    const file = {
+      originalname: 'my-secret-statement.csv',
+      mimetype: 'text/csv',
+      size: Buffer.byteLength(csv),
+      buffer: Buffer.from(csv, 'utf8'),
+    };
+
+    const putSpy = jest
+      .spyOn(storageService, 'putObject')
+      .mockImplementation(async ({ key }) => ({ provider: StorageProvider.S3, key }));
+    const getSpy = jest
+      .spyOn(storageService, 'getObject')
+      .mockResolvedValue(Buffer.from(csv, 'utf8'));
+
+    prisma.externalStatement.findUnique.mockResolvedValueOnce(null);
+    prisma.externalStatementTransaction.findMany.mockResolvedValueOnce([]);
+    prisma.uploadedFile.create.mockResolvedValueOnce({ id: 'uf-r2', originalName: file.originalname });
+    prisma.externalStatement.create.mockResolvedValueOnce({
+      id: 'stmt-r2',
+      status: StatementImportStatus.PREVIEWED,
+      uploadedFile: { id: 'uf-r2', originalName: file.originalname, sizeBytes: file.size },
+    });
+
+    const preview = await service.uploadStatement(accountId, actorUserId, activeCtx, file, {
+      sourceType: StatementSourceType.MPESA,
+    });
+
+    expect(putSpy).toHaveBeenCalledTimes(1);
+    const putArgs = putSpy.mock.calls[0][0];
+    expect(putArgs.key).toMatch(new RegExp(`^statements/${accountId}/[0-9a-f-]{36}\\.csv$`));
+    expect(putArgs.key).not.toContain('my-secret-statement');
+    expect(prisma.uploadedFile.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          storageProvider: StorageProvider.S3,
+          storageKey: putArgs.key,
+          isConfidential: true,
+        }),
+      }),
+    );
+    expect(JSON.stringify(preview)).not.toContain(putArgs.key);
+
+    prisma.externalStatement.findFirst.mockResolvedValueOnce({
+      id: 'stmt-r2',
+      financialAccountId: accountId,
+      uploadedFile: {
+        storageKey: putArgs.key,
+        storageProvider: StorageProvider.S3,
+        originalName: file.originalname,
+        mimeType: 'text/csv',
+      },
+    });
+    const downloaded = await service.downloadStatementFile(accountId, 'stmt-r2');
+    expect(getSpy).toHaveBeenCalledWith({
+      key: putArgs.key,
+      provider: StorageProvider.S3,
+    });
+    expect(downloaded.buffer.toString('utf8')).toBe(csv);
+    expect(downloaded.fileName).toBe(file.originalname);
+  });
+
+  it('rejects oversized and invalid statement files before touching storage', async () => {
+    const putSpy = jest.spyOn(storageService, 'putObject');
+
+    await expect(
+      service.uploadStatement(
+        accountId,
+        actorUserId,
+        activeCtx,
+        {
+          originalname: 'huge.csv',
+          mimetype: 'text/csv',
+          size: 10 * 1024 * 1024 + 1,
+          buffer: Buffer.from('a'),
+        },
+        { sourceType: StatementSourceType.MPESA },
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.uploadStatement(
+        accountId,
+        actorUserId,
+        activeCtx,
+        {
+          originalname: 'malware.exe',
+          mimetype: 'application/octet-stream',
+          size: 12,
+          buffer: Buffer.from('MZ-not-csv'),
+        },
+        { sourceType: StatementSourceType.MPESA },
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    expect(putSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not create DB records if R2 upload fails, and cleans up R2 object if DB transaction fails', async () => {
+    const csv =
+      'Completion Time,Receipt No.,Details,Paid In,Withdrawn\n' +
+      '2026-12-05T10:00:00Z,REF-ERR-1,Contribution,1000.00,\n';
+    const file = {
+      originalname: 'statement.csv',
+      mimetype: 'text/csv',
+      size: Buffer.byteLength(csv),
+      buffer: Buffer.from(csv, 'utf8'),
+    };
+
+    // Case 1: R2 upload fails -> DB transaction never runs
+    prisma.externalStatement.findUnique.mockResolvedValueOnce(null);
+    prisma.externalStatementTransaction.findMany.mockResolvedValueOnce([]);
+    jest.spyOn(storageService, 'putObject').mockRejectedValueOnce(new Error('R2 unavailable'));
+
+    await expect(
+      service.uploadStatement(accountId, actorUserId, activeCtx, file, {
+        sourceType: StatementSourceType.MPESA,
+      }),
+    ).rejects.toThrow('R2 unavailable');
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+
+    // Case 2: R2 upload succeeds, DB transaction fails -> orphan cleanup runs
+    prisma.externalStatement.findUnique.mockResolvedValueOnce(null);
+    prisma.externalStatementTransaction.findMany.mockResolvedValueOnce([]);
+    jest
+      .spyOn(storageService, 'putObject')
+      .mockResolvedValueOnce({ provider: StorageProvider.S3, key: 'statements/acc/orphan.csv' });
+    const cleanupSpy = jest
+      .spyOn(storageService, 'deleteObjectQuietly')
+      .mockResolvedValueOnce(true);
+    prisma.$transaction.mockRejectedValueOnce(new Error('DB write failed'));
+
+    await expect(
+      service.uploadStatement(accountId, actorUserId, activeCtx, file, {
+        sourceType: StatementSourceType.MPESA,
+      }),
+    ).rejects.toThrow('DB write failed');
+    expect(cleanupSpy).toHaveBeenCalledWith({
+      key: 'statements/acc/orphan.csv',
+      provider: StorageProvider.S3,
+    });
+  });
+
+  it('propagates NotFoundException when stored R2 object is missing on download', async () => {
+    prisma.externalStatement.findFirst.mockResolvedValueOnce({
+      id: 'stmt-missing',
+      financialAccountId: accountId,
+      uploadedFile: {
+        storageKey: 'statements/acc/missing.csv',
+        storageProvider: StorageProvider.S3,
+        originalName: 'missing.csv',
+        mimeType: 'text/csv',
+      },
+    });
+    jest
+      .spyOn(storageService, 'getObject')
+      .mockRejectedValueOnce(new NotFoundException('Stored statement file could not be located.'));
+
+    await expect(service.downloadStatementFile(accountId, 'stmt-missing')).rejects.toThrow(
+      NotFoundException,
+    );
   });
 });
