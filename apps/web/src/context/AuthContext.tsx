@@ -53,10 +53,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!active) return;
         setAccessToken(auth.accessToken);
         setUser(auth.user);
-        const list = await groupsApi.listMyGroups();
-        if (!active) return;
-        setGroups(list);
-        setActiveGroupId(list[0]?.id ?? null);
+        try {
+          const list = await groupsApi.listMyGroups();
+          if (!active) return;
+          setGroups(list);
+          setActiveGroupId((prevId) => {
+            if (prevId && list.some((g) => g.id === prevId)) {
+              return prevId;
+            }
+            return list[0]?.id ?? null;
+          });
+        } catch {
+          // Keep authenticated session if group list fetch transiently fails
+        }
       } catch {
         if (!active) return;
         setAccessToken(null);

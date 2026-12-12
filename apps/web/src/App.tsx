@@ -1,5 +1,4 @@
-import type { ReactNode } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Outlet, Route, Routes } from 'react-router-dom';
 import { ScrollToTop } from './components/public/ScrollToTop';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AppShell } from './layouts/AppShell';
@@ -23,7 +22,7 @@ import { ReportsPage } from './pages/ReportsPage';
 import { TermsPage } from './pages/TermsPage';
 import { TransactionsPage } from './pages/TransactionsPage';
 
-function ProtectedLayout({ children }: { children: ReactNode }) {
+function ProtectedLayout() {
   const { user, initializing } = useAuth();
 
   if (initializing) {
@@ -38,10 +37,14 @@ function ProtectedLayout({ children }: { children: ReactNode }) {
     return <Navigate to="/login" replace />;
   }
 
-  return <AppShell>{children}</AppShell>;
+  return (
+    <AppShell>
+      <Outlet />
+    </AppShell>
+  );
 }
 
-function GuestOnlyRoute({ children }: { children: ReactNode }) {
+function GuestOnlyRoute() {
   const { user, initializing } = useAuth();
 
   if (initializing) {
@@ -56,7 +59,7 @@ function GuestOnlyRoute({ children }: { children: ReactNode }) {
     return <Navigate to="/dashboard" replace />;
   }
 
-  return <>{children}</>;
+  return <Outlet />;
 }
 
 export function App() {
@@ -72,102 +75,22 @@ export function App() {
         <Route path="/contact" element={<ContactPage />} />
         <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
         <Route path="/terms" element={<TermsPage />} />
-        <Route
-          path="/login"
-          element={
-            <GuestOnlyRoute>
-              <LoginPage />
-            </GuestOnlyRoute>
-          }
-        />
-        <Route
-          path="/register"
-          element={
-            <GuestOnlyRoute>
-              <RegisterPage />
-            </GuestOnlyRoute>
-          }
-        />
-        <Route
-          path="/dashboard"
-          element={
-            <ProtectedLayout>
-              <DashboardPage />
-            </ProtectedLayout>
-          }
-        />
-        <Route
-          path="/groups"
-          element={
-            <ProtectedLayout>
-              <GroupsPage />
-            </ProtectedLayout>
-          }
-        />
-        <Route
-          path="/groups/:groupId"
-          element={
-            <ProtectedLayout>
-              <GroupDetailPage />
-            </ProtectedLayout>
-          }
-        />
-        <Route
-          path="/profile"
-          element={
-            <ProtectedLayout>
-              <ProfilePage />
-            </ProtectedLayout>
-          }
-        />
-        <Route
-          path="/accounts"
-          element={
-            <ProtectedLayout>
-              <AccountsPage />
-            </ProtectedLayout>
-          }
-        />
-        <Route
-          path="/accounts/:accountId"
-          element={
-            <ProtectedLayout>
-              <AccountDetailPage />
-            </ProtectedLayout>
-          }
-        />
-        <Route
-          path="/transactions"
-          element={
-            <ProtectedLayout>
-              <TransactionsPage />
-            </ProtectedLayout>
-          }
-        />
-        <Route
-          path="/reconciliation"
-          element={
-            <ProtectedLayout>
-              <ReportsPage mode="reconciliation" />
-            </ProtectedLayout>
-          }
-        />
-        <Route
-          path="/reports"
-          element={
-            <ProtectedLayout>
-              <ReportsPage mode="reports" />
-            </ProtectedLayout>
-          }
-        />
-        <Route
-          path="/notifications"
-          element={
-            <ProtectedLayout>
-              <NotificationsPage />
-            </ProtectedLayout>
-          }
-        />
+        <Route element={<GuestOnlyRoute />}>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<RegisterPage />} />
+        </Route>
+        <Route element={<ProtectedLayout />}>
+          <Route path="/dashboard" element={<DashboardPage />} />
+          <Route path="/groups" element={<GroupsPage />} />
+          <Route path="/groups/:groupId" element={<GroupDetailPage />} />
+          <Route path="/profile" element={<ProfilePage />} />
+          <Route path="/accounts" element={<AccountsPage />} />
+          <Route path="/accounts/:accountId" element={<AccountDetailPage />} />
+          <Route path="/transactions" element={<TransactionsPage />} />
+          <Route path="/reconciliation" element={<ReportsPage mode="reconciliation" />} />
+          <Route path="/reports" element={<ReportsPage mode="reports" />} />
+          <Route path="/notifications" element={<NotificationsPage />} />
+        </Route>
       </Routes>
     </AuthProvider>
   );

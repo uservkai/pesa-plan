@@ -100,19 +100,24 @@ async function parseErrorMessage(response: Response): Promise<string> {
   return `Request failed with HTTP ${response.status}`;
 }
 
+let inFlightRefresh: Promise<AuthResponse> | null = null;
+
+function performRefreshRequest(): Promise<AuthResponse> {
+  if (!inFlightRefresh) {
+    inFlightRefresh = apiRequest<AuthResponse>('/auth/refresh', {
+      method: 'POST',
+      body: JSON.stringify({}),
+      skipAuthRefresh: true,
+    }).finally(() => {
+      inFlightRefresh = null;
+    });
+  }
+  return inFlightRefresh;
+}
+
 async function tryRefreshAccessToken(): Promise<string | null> {
   try {
-    const response = await fetch(`${getBaseUrl()}/auth/refresh`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({}),
-    });
-    if (!response.ok) {
-      inMemoryAccessToken = null;
-      return null;
-    }
-    const data = (await response.json()) as AuthResponse;
+    const data = await performRefreshRequest();
     inMemoryAccessToken = data.accessToken;
     return data.accessToken;
   } catch {
@@ -190,11 +195,7 @@ export const authApi = {
     });
   },
   refresh(): Promise<AuthResponse> {
-    return apiRequest<AuthResponse>('/auth/refresh', {
-      method: 'POST',
-      body: JSON.stringify({}),
-      skipAuthRefresh: true,
-    });
+    return performRefreshRequest();
   },
   logout(): Promise<{ success: boolean }> {
     return apiRequest<{ success: boolean }>('/auth/logout', { method: 'POST' });
