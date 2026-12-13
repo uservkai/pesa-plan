@@ -8,76 +8,6 @@ Pesa-plan is a non-custodial, multi-tenant financial management platform built f
 
 ---
 
-## Live Deployment
-
-- **Frontend (Vercel):** https://pesa-plan.vercel.app/
-- **Backend API (Render):** https://pesa-plan.onrender.com
-- **API Health Check:** https://pesa-plan.onrender.com/api/v1/health
-- **API Readiness Probe:** https://pesa-plan.onrender.com/api/v1/health/ready
-- **Swagger / OpenAPI Docs:** https://pesa-plan.onrender.com/api/docs
-
----
-
-## Application Screenshots
-
-### 1. Public Homepage
-![Public Homepage](docs/screenshots/01-public-homepage.png)
-*Public landing page presenting Pesa-plan's non-custodial group financial management model.*
-
-### 2. Authentication (Login & Registration)
-![Login Screen](docs/screenshots/02-login-register.png)
-*User sign-in screen with JWT and refresh-cookie session authentication.*
-
-![Registration Screen](docs/screenshots/02-register.png)
-*New user registration screen.*
-
-### 3. Authenticated Dashboard
-![Authenticated Dashboard](docs/screenshots/03-auth-dashboard.png)
-*Authenticated workspace overview showing active group context and key financial summaries.*
-
-### 4. Group & Membership Management
-![Group and Membership Management](docs/screenshots/04-group-memberships.png)
-*Group governance panel for managing members, roles, official positions, and invitations.*
-
-### 5. Financial Accounts
-![Financial Accounts](docs/screenshots/11-financial-accounts.png)
-*Multi-account overview across fundraising, share savings, savings & lending, and welfare accounts.*
-
-### 6. Fundraising & Contributions
-![Fundraising and Contributions](docs/screenshots/05-fundraising-contributions.png)
-*Harambee/fundraising campaign tracking with member pledges and recorded contributions.*
-
-### 7. Savings & Lending
-![Savings and Lending Overview](docs/screenshots/06-savings-lending.png)
-*Member savings deposits, withdrawals, and loan management.*
-
-![Savings and Lending Details](docs/screenshots/06-savings-lending-1.png)
-*Loan application, approval, and repayment tracking.*
-
-### 8. Shares & Investments
-![Shares and Investments](docs/screenshots/07-shares-investments.png)
-*Shareholdings, contribution schedules, and time-weighted return distributions.*
-
-### 9. Expenses & Approvals
-![Expenses and Approvals](docs/screenshots/08-expenses-approvals.png)
-*Expense submission and multi-step approval workflow with separation of duties.*
-
-### 10. Statement Reconciliation & Financial Reports
-![Statement Reconciliation](docs/screenshots/09-reconciliation-reports.png)
-*External bank/M-Pesa statement upload and transaction reconciliation.*
-
-![Financial Reports](docs/screenshots/09-reconciliation-reports-1.png)
-*Reconciliation results and financial reporting views.*
-
-### 11. User Profile & Account Deletion Controls
-![User Profile](docs/screenshots/10-profile.png)
-*Authenticated user profile management.*
-
-![Account Deletion Controls](docs/screenshots/10-profile-account-deletion.png)
-*Self-service account deletion request with 90-day grace period and cancellation controls.*
-
----
-
 ## Core Capabilities
 
 All capabilities documented below reflect implemented functionality in the current codebase:
@@ -115,57 +45,6 @@ All capabilities documented below reflect implemented functionality in the curre
   - Cloudflare R2 (S3-compatible) via `@aws-sdk/client-s3` (`^3.1188.0`) in staging/production; private local directory in development
 - **Node.js & npm:**
   - Node.js `>= 22.0.0` (`.nvmrc` pinned to `24`) and npm `>= 10.0.0`
-
----
-
-## Project Structure
-
-```text
-pesa-plan/
-├── apps/
-│   ├── api/                        # NestJS REST API (@pesa-plan/api)
-│   │   ├── prisma/
-│   │   │   ├── migrations/         # 7 Prisma PostgreSQL migrations
-│   │   │   ├── schema.prisma       # Relational database schema
-│   │   │   ├── seed.ts             # System roles and permissions seed
-│   │   │   └── verify-restored-db.ts # Read-only DB & ledger integrity check
-│   │   ├── src/
-│   │   │   ├── accounts/           # Financial accounts & account memberships
-│   │   │   ├── audit/              # Immutable audit logging
-│   │   │   ├── auth/               # JWT auth, sessions & refresh cookies
-│   │   │   ├── common/             # Filters, idempotency, money utils, middleware
-│   │   │   ├── config/             # Environment & Swagger configuration
-│   │   │   ├── contact/            # Public contact form submissions
-│   │   │   ├── expenses/           # Expense submissions & approvals
-│   │   │   ├── fundraising/        # Campaigns, pledges & contributions
-│   │   │   ├── groups/             # Groups, memberships, roles & positions
-│   │   │   ├── health/             # /health and /health/ready endpoints
-│   │   │   ├── ledger/             # Chart of accounts, journals & reversals
-│   │   │   ├── monitoring/         # Structured request/error logging & alerts
-│   │   │   ├── notifications/      # In-app user notifications
-│   │   │   ├── prisma/             # PrismaService lifecycle wrapper
-│   │   │   ├── rbac/               # Group & account permission guards
-│   │   │   ├── reconciliation/     # Statement upload, parsing & matching
-│   │   │   ├── savings-lending/    # Savings deposits, withdrawals & loans
-│   │   │   ├── shares/             # Share pools, schedules & distributions
-│   │   │   ├── storage/            # Local & S3/R2 private file storage
-│   │   │   ├── users/              # User profiles & 90-day deletion lifecycle
-│   │   │   └── welfare/            # Welfare/emergency assistance workflows
-│   │   └── test/                   # NestJS + Supertest E2E test suites
-│   └── web/                        # React + Vite SPA (@pesa-plan/web)
-│       ├── src/
-│       │   ├── components/         # Shared UI & domain panels
-│       │   ├── context/            # Auth & active group state
-│       │   ├── layouts/            # Public & authenticated app shells
-│       │   ├── pages/              # Route-level pages
-│       │   ├── services/           # Typed API client modules
-│       │   └── utils/              # Formatting & client helpers
-│       └── vercel.json             # Vercel SPA rewrite configuration
-├── docs/                           # Architecture, DB, API, security & ops docs
-│   └── screenshots/                # Submission screenshot checklist
-├── .env.example                    # Environment variable template (placeholders)
-└── package.json                    # Monorepo scripts and workspaces
-```
 
 ---
 
@@ -277,9 +156,30 @@ These variables belong **exclusively to the backend** and must never be exposed 
 
 ---
 
-## Deployment
+## Testing
+
+- **Unit & Component Tests (`npm test`):** Isolated Jest suites using mocked Prisma/fetch dependencies to verify RBAC guards, money precision, idempotency, share schedules, loan calculations, storage handling, reconciliation parsing, account deletion, and React UI components.
+- **End-to-End Tests (`npm run test:api:e2e`):** Full NestJS HTTP + Supertest suites (`app.e2e-spec.ts`, `phase6-group-accounts.e2e-spec.ts`, `phase6-financial-workflows.e2e-spec.ts`, `compliance-workflows.e2e-spec.ts`) requiring an isolated PostgreSQL database.
+
+Verified test results from the current workspace:
+- **API Unit Tests (`npm run test:api`):** **25 suites, 123 tests passed**
+- **Web Component Tests (`npm run test:web`):** **10 suites, 38 tests passed**
+- **Typecheck (`npm run typecheck`) & Build (`npm run build`):** **Passed**
+- **API E2E Tests (`npm run test:api:e2e`):** **4 suites, 12 tests passed** (executed against the isolated Neon test branch).
+
+---
+
+## Deployment & Live URLs
 
 Pesa-plan is deployed across Vercel (frontend), Render (API), Neon (PostgreSQL), and Cloudflare R2 (private object storage).
+
+### Live Deployment
+
+- **Frontend (Vercel):** https://pesa-plan.vercel.app/
+- **Backend API (Render):** https://pesa-plan.onrender.com
+- **API Health Check:** https://pesa-plan.onrender.com/api/v1/health
+- **API Readiness Probe:** https://pesa-plan.onrender.com/api/v1/health/ready
+- **Swagger / OpenAPI Docs:** https://pesa-plan.onrender.com/api/docs
 
 ### Frontend on Vercel (`apps/web`)
 - **Root Directory:** `apps/web`
@@ -297,9 +197,7 @@ Pesa-plan is deployed across Vercel (frontend), Render (API), Neon (PostgreSQL),
 
 > **Environment Isolation (Staging vs. Production):** Production Cloudflare R2 credentials (`STORAGE_BUCKET`, `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`) must match the production R2 bucket. Any staging environment must use separate R2 buckets, separate API tokens, and a separate Neon database branch.
 
----
-
-## API Documentation
+### API Documentation
 
 Interactive OpenAPI / Swagger documentation is served by the NestJS backend:
 
@@ -312,16 +210,114 @@ To test protected endpoints in Swagger UI:
 
 ---
 
-## Testing
+## Application Screenshots
 
-- **Unit & Component Tests (`npm test`):** Isolated Jest suites using mocked Prisma/fetch dependencies to verify RBAC guards, money precision, idempotency, share schedules, loan calculations, storage handling, reconciliation parsing, account deletion, and React UI components.
-- **End-to-End Tests (`npm run test:api:e2e`):** Full NestJS HTTP + Supertest suites (`app.e2e-spec.ts`, `phase6-group-accounts.e2e-spec.ts`, `phase6-financial-workflows.e2e-spec.ts`, `compliance-workflows.e2e-spec.ts`) requiring an isolated PostgreSQL database.
+### 1. Public Homepage
+![Public Homepage](docs/screenshots/01-public-homepage.png)
+*Public landing page presenting Pesa-plan's non-custodial group financial management model.*
 
-Verified test results from the current workspace:
-- **API Unit Tests (`npm run test:api`):** **25 suites, 123 tests passed**
-- **Web Component Tests (`npm run test:web`):** **10 suites, 38 tests passed**
-- **Typecheck (`npm run typecheck`) & Build (`npm run build`):** **Passed**
-- **API E2E Tests (`npm run test:api:e2e`):** **4 suites, 12 tests passed** (executed against the isolated Neon test branch).
+### 2. Authentication (Login & Registration)
+![Login Screen](docs/screenshots/02-login-register.png)
+*User sign-in screen with JWT and refresh-cookie session authentication.*
+
+![Registration Screen](docs/screenshots/02-register.png)
+*New user registration screen.*
+
+### 3. Authenticated Dashboard
+![Authenticated Dashboard](docs/screenshots/03-auth-dashboard.png)
+*Authenticated workspace overview showing active group context and key financial summaries.*
+
+### 4. Group & Membership Management
+![Group and Membership Management](docs/screenshots/04-group-memberships.png)
+*Group governance panel for managing members, roles, official positions, and invitations.*
+
+### 5. Financial Accounts
+![Financial Accounts](docs/screenshots/11-financial-accounts.png)
+*Multi-account overview across fundraising, share savings, savings & lending, and welfare accounts.*
+
+### 6. Fundraising & Contributions
+![Fundraising and Contributions](docs/screenshots/05-fundraising-contributions.png)
+*Harambee/fundraising campaign tracking with member pledges and recorded contributions.*
+
+### 7. Savings & Lending
+![Savings and Lending Overview](docs/screenshots/06-savings-lending.png)
+*Member savings deposits, withdrawals, and loan management.*
+
+![Savings and Lending Details](docs/screenshots/06-savings-lending-1.png)
+*Loan application, approval, and repayment tracking.*
+
+### 8. Shares & Investments
+![Shares and Investments](docs/screenshots/07-shares-investments.png)
+*Shareholdings, contribution schedules, and time-weighted return distributions.*
+
+### 9. Expenses & Approvals
+![Expenses and Approvals](docs/screenshots/08-expenses-approvals.png)
+*Expense submission and multi-step approval workflow with separation of duties.*
+
+### 10. Statement Reconciliation & Financial Reports
+![Statement Reconciliation](docs/screenshots/09-reconciliation-reports.png)
+*External bank/M-Pesa statement upload and transaction reconciliation.*
+
+![Financial Reports](docs/screenshots/09-reconciliation-reports-1.png)
+*Reconciliation results and financial reporting views.*
+
+### 11. User Profile & Account Deletion Controls
+![User Profile](docs/screenshots/10-profile.png)
+*Authenticated user profile management.*
+
+![Account Deletion Controls](docs/screenshots/10-profile-account-deletion.png)
+*Self-service account deletion request with 90-day grace period and cancellation controls.*
+
+---
+
+## Project Structure
+
+```text
+pesa-plan/
+├── apps/
+│   ├── api/                        # NestJS REST API (@pesa-plan/api)
+│   │   ├── prisma/
+│   │   │   ├── migrations/         # 7 Prisma PostgreSQL migrations
+│   │   │   ├── schema.prisma       # Relational database schema
+│   │   │   ├── seed.ts             # System roles and permissions seed
+│   │   │   └── verify-restored-db.ts # Read-only DB & ledger integrity check
+│   │   ├── src/
+│   │   │   ├── accounts/           # Financial accounts & account memberships
+│   │   │   ├── audit/              # Immutable audit logging
+│   │   │   ├── auth/               # JWT auth, sessions & refresh cookies
+│   │   │   ├── common/             # Filters, idempotency, money utils, middleware
+│   │   │   ├── config/             # Environment & Swagger configuration
+│   │   │   ├── contact/            # Public contact form submissions
+│   │   │   ├── expenses/           # Expense submissions & approvals
+│   │   │   ├── fundraising/        # Campaigns, pledges & contributions
+│   │   │   ├── groups/             # Groups, memberships, roles & positions
+│   │   │   ├── health/             # /health and /health/ready endpoints
+│   │   │   ├── ledger/             # Chart of accounts, journals & reversals
+│   │   │   ├── monitoring/         # Structured request/error logging & alerts
+│   │   │   ├── notifications/      # In-app user notifications
+│   │   │   ├── prisma/             # PrismaService lifecycle wrapper
+│   │   │   ├── rbac/               # Group & account permission guards
+│   │   │   ├── reconciliation/     # Statement upload, parsing & matching
+│   │   │   ├── savings-lending/    # Savings deposits, withdrawals & loans
+│   │   │   ├── shares/             # Share pools, schedules & distributions
+│   │   │   ├── storage/            # Local & S3/R2 private file storage
+│   │   │   ├── users/              # User profiles & 90-day deletion lifecycle
+│   │   │   └── welfare/            # Welfare/emergency assistance workflows
+│   │   └── test/                   # NestJS + Supertest E2E test suites
+│   └── web/                        # React + Vite SPA (@pesa-plan/web)
+│       ├── src/
+│       │   ├── components/         # Shared UI & domain panels
+│       │   ├── context/            # Auth & active group state
+│       │   ├── layouts/            # Public & authenticated app shells
+│       │   ├── pages/              # Route-level pages
+│       │   ├── services/           # Typed API client modules
+│       │   └── utils/              # Formatting & client helpers
+│       └── vercel.json             # Vercel SPA rewrite configuration
+├── docs/                           # Architecture, DB, API, security & ops docs
+│   └── screenshots/                # Submission screenshot checklist
+├── .env.example                    # Environment variable template (placeholders)
+└── package.json                    # Monorepo scripts and workspaces
+```
 
 ---
 
