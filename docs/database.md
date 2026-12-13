@@ -26,13 +26,33 @@
 9. **Reconciliation:** `ExternalStatement`, `ExternalStatementTransaction`, `ReconciliationSession`, `ReconciliationMatch`
 10. **Files, Audit & Notifications:** `UploadedFile`, `AuditLog`, `Notification`, `SystemSetting`
 
-## 4. Migration Workflow
+## 4. Core relationships
 
-Migrations are intentionally deferred until a valid `DATABASE_URL` pointing to a running PostgreSQL instance is configured:
+```mermaid
+erDiagram
+  USER ||--o{ GROUP_MEMBERSHIP : has
+  GROUP ||--o{ GROUP_MEMBERSHIP : has
+  GROUP ||--o{ FINANCIAL_ACCOUNT : owns
+  FINANCIAL_ACCOUNT ||--o{ ACCOUNT_MEMBERSHIP : grants
+  FINANCIAL_ACCOUNT ||--o{ FINANCIAL_TRANSACTION : records
+  FINANCIAL_TRANSACTION ||--o{ JOURNAL_ENTRY : posts
+  JOURNAL_ENTRY ||--|{ JOURNAL_LINE : balances
+  FINANCIAL_ACCOUNT ||--o{ EXTERNAL_STATEMENT : receives
+  EXTERNAL_STATEMENT ||--o{ EXTERNAL_STATEMENT_TRANSACTION : contains
+  RECONCILIATION_SESSION ||--o{ RECONCILIATION_MATCH : produces
+  FINANCIAL_TRANSACTION ||--o{ RECONCILIATION_MATCH : matched_by
+```
+
+## 5. Migrations
+
+Seven migrations are committed in `apps/api/prisma/migrations/` (init, integration/idempotency, share enums, shares/loan integration, group official positions, contact submissions, account-deletion lifecycle).
 
 ```powershell
 npm run prisma:validate
 npm run prisma:generate
-npm run prisma:migrate:dev -- --name init
-npm run prisma:seed
+npm run prisma:migrate:dev      # development
+npm run prisma:migrate:deploy   # staging / production
+npm run prisma:seed             # system roles and permissions
 ```
+
+`apps/api/prisma/verify-restored-db.ts` is a read-only integrity check used after database restores (see `docs/recovery-runbook.md`).

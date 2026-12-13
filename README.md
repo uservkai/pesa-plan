@@ -8,11 +8,45 @@ Pesa-plan is a non-custodial, multi-tenant financial management platform built f
 
 ---
 
+## Capstone Summary
+
+| | |
+| --- | --- |
+| **Problem** | Chamas and other member-led groups pool real money using notebooks, spreadsheets and chat messages, so balances are hard to verify and disputes are common. |
+| **Solution** | A non-custodial platform that records every financial action in an immutable double-entry ledger, enforces roles and approvals, and reconciles the books against bank and M-Pesa statements. |
+| **UN SDG alignment** | **SDG 16** (accountable institutions, primary), **SDG 1**, **SDG 8**, **SDG 5**, **SDG 10**. Details and feature mapping: [docs/SDG_ALIGNMENT.md](docs/SDG_ALIGNMENT.md). |
+| **Advanced (stretch) feature** | **Statement reconciliation engine**, described below. |
+| **Live app** | Frontend <https://pesa-plan.vercel.app/> · API <https://pesa-plan.onrender.com/api/v1/health> · Swagger <https://pesa-plan.onrender.com/api/docs> |
+| **Project type** | Individual capstone. |
+
+### Advanced feature: statement reconciliation engine
+
+Treasurers upload a bank or M-Pesa statement and Pesa-plan matches it against the group's internal ledger.
+
+- **Parsing:** CSV and XLSX (XLSX parsed without third-party libraries using Node's `zlib`), flexible column detection (M-Pesa receipt, Paid In / Withdrawn, Debit / Credit, signed amounts), BOM and quoted-field handling, Excel serial dates and `DD/MM/YYYY` dates; file signature checks reject mislabelled files.
+- **Safety:** whole-file SHA hash blocks re-uploading the same statement; per-row fingerprints flag duplicate rows; imported statements cannot be imported twice.
+- **Matching:** automatic matching by exact reference + amount + direction, then amount/date, producing `SUGGESTED` matches that a human must confirm or reject; manual matching; one internal transaction can never match two external rows; confirmed matches can be reversed.
+- **Discrepancies:** amount, reference, date and duplicate discrepancies are detected and external items can be disputed; a session cannot be marked `RECONCILED` while unmatched items, pending suggestions or discrepancies remain.
+- **Storage and reporting:** statements are stored privately in Cloudflare R2 with unpredictable keys and downloaded only through a permission-checked endpoint; sessions export to CSV.
+- **Where:** `apps/api/src/reconciliation/` (parser, service, controller; 19 unit tests across the parser, service and controller specs, plus e2e statement-upload and permission tests) and the Reconciliation page in the web app.
+
+### Pilot testing
+
+The application was pilot-tested before submission using real statement files: CSV and XLSX statements were imported through the statement upload workflow. To protect participants' privacy, the screenshots below deliberately use the public pages and sign-in/registration screens, and the in-app screens show test accounts only, so no real member data appears in this repository.
+
+### How to check the submission
+
+1. Open the live frontend and the Swagger UI (links above); `GET /api/v1/health` reports service, database and storage status.
+2. Read the 15 screenshots in [docs/screenshots](docs/screenshots/README.md).
+3. Run the test commands in the Testing section; the ZIP and the repository contain the same code.
+
+---
+
 ## Core Capabilities
 
 All capabilities documented below reflect implemented functionality in the current codebase:
 
-- **User Authentication & Account Management:** Registration, login, JWT access tokens, `httpOnly` refresh-token cookie rotation (`pesa_refresh_token`), `UserSession` tracking, logout, logout-all, password reset workflows, and profile management (`GET/PATCH /api/v1/users/me`).
+- **User Authentication & Account Management:** Registration, login, JWT access tokens, `httpOnly` refresh-token cookie rotation (`pesa_refresh_token`), `UserSession` tracking, logout, logout-all, a password-reset token API (token delivery is not yet active; see [Limitations](#limitations)), and profile management (`GET/PATCH /api/v1/users/me`).
 - **Account Deletion Lifecycle (90-Day Grace Period):** Users can request account deletion (`POST /api/v1/users/me/deletion-request`), which immediately revokes active sessions and schedules deletion 90 days ahead (`ACCOUNT_DELETION_GRACE_DAYS = 90`). Pending requests can be cancelled during the grace period (`POST /api/v1/users/me/deletion-cancel`). Financial and audit records are retained for group ledger integrity.
 - **Groups, Memberships & Governance:** Group creation, invitations, membership requests, active group switching, role-based access control (`OWNER`, `CHAIRPERSON`, `TREASURER`, `SECRETARY`, `AUDITOR`, `MEMBER`), assignable official positions without surrendering ownership, and dedicated ownership transfer.
 - **Financial Accounts & Access Control:** Account creation across `FUNDRAISING`, `SHARE_SAVINGS`, `SAVINGS_LENDING`, `WELFARE_EMERGENCY`, and `CUSTOM` types; group-member visibility with optional per-account `AccountMembership` roles and permission overrides; account deactivation/closure, reopening with an audit reason, and deletion protection on active accounts.
@@ -21,7 +55,7 @@ All capabilities documented below reflect implemented functionality in the curre
 - **Savings & Lending:** Member savings deposits and withdrawals, loan eligibility checks, loan applications, approval reviews, optional `SHARE_SAVINGS` funding-pool integration, disbursements, interest assessments (crediting `2210` Due to Funding Pool on pool-funded loans), and principal/interest repayments.
 - **Shares & Investments:** Share purchases and redemptions, periodic contribution schedules and obligations (`WEEKLY`, `FORTNIGHTLY`, `MONTHLY`, `QUARTERLY`, `HALF_YEARLY`, `ANNUAL`, `CUSTOM`), advance/partial prepayments, configurable penalties and waivers, time-weighted (`TIME_WEIGHTED_SHARES`) and configurable return distributions, loan-offset settlements, and pool cash-availability checks (`1000`/`1100` cash accounts).
 - **Expenses, Welfare & Approvals:** Expense submission and approval workflows (with self-approval separation) and welfare/emergency assistance requests linked to disbursements.
-- **Statement Reconciliation:** External statement upload and parsing (`.csv`, `.xlsx`, `.xls`), automated and manual transaction matching, duplicate/discrepancy detection, and reconciliation session tracking.
+- **Statement Reconciliation:** External statement upload and parsing (`.csv`, `.xlsx`), automated and manual transaction matching, duplicate/discrepancy detection, and reconciliation session tracking.
 - **Private Financial Statement Storage (Cloudflare R2):** Uploaded statements are stored privately using S3-compatible object storage (`@aws-sdk/client-s3` configured for Cloudflare R2 in staging/production, or a private local directory in development) and downloaded only through authenticated, permission-checked API endpoints (`GET /api/v1/accounts/:accountId/statements/:statementId/download`).
 - **Financial Reporting, Audit Trails & Notifications:** Ledger summaries, financial report exports, immutable audit logs, and in-app notifications (`NotificationsModule`).
 
@@ -163,7 +197,7 @@ These variables belong **exclusively to the backend** and must never be exposed 
 
 Verified test results from the current workspace:
 - **API Unit Tests (`npm run test:api`):** **25 suites, 123 tests passed**
-- **Web Component Tests (`npm run test:web`):** **10 suites, 38 tests passed**
+- **Web Component Tests (`npm run test:web`):** **10 suites, 43 tests passed**
 - **Typecheck (`npm run typecheck`) & Build (`npm run build`):** **Passed**
 - **API E2E Tests (`npm run test:api:e2e`):** **4 suites, 12 tests passed** (executed against the isolated Neon test branch).
 
@@ -314,7 +348,7 @@ pesa-plan/
 │       │   └── utils/              # Formatting & client helpers
 │       └── vercel.json             # Vercel SPA rewrite configuration
 ├── docs/                           # Architecture, DB, API, security & ops docs
-│   └── screenshots/                # Submission screenshot checklist
+│   └── screenshots/                # Application screenshots
 ├── .env.example                    # Environment variable template (placeholders)
 └── package.json                    # Monorepo scripts and workspaces
 ```
@@ -334,10 +368,11 @@ pesa-plan/
 
 ## Limitations
 
-- **No Live Email / OTP Delivery:** Transactional email delivery, email ownership verification, and OTP password recovery are not active in the current implementation.
+- **Password Reset Not End-to-End:** `POST /auth/forgot-password` issues a hashed, one-hour reset token and `POST /auth/reset-password` consumes it, but there is no email/SMS delivery channel and no reset screen in the web UI, so a user cannot yet recover a forgotten password on their own. Email ownership verification is also not implemented.
+- **No Account Lockout:** brute-force protection relies on rate limiting (`@nestjs/throttler`).
+- **Statement Formats:** only `.csv` and `.xlsx` are accepted.
 - **MFA Deferred:** `User.mfaEnabled` and `User.mfaMethod` exist in the schema for future extension, but TOTP / authenticator-app MFA is not yet implemented.
 - **No Direct Payment Rails:** Consistent with the non-custodial model, M-Pesa STK Push, bank APIs, and automated external payouts are not integrated.
-- **Manual Operational Verification:** Live production R2 upload/download checks and Neon PITR restore drills require access to the live deployment dashboards.
 
 ---
 
@@ -348,5 +383,6 @@ pesa-plan/
 - [API Overview](docs/api.md)
 - [Security & Financial Governance](docs/security.md)
 - [Deployment Guide](DEPLOYMENT.md) (and [detailed deployment notes](docs/deployment.md))
+- [UN SDG Alignment](docs/SDG_ALIGNMENT.md)
 - [Neon Recovery Runbook](docs/recovery-runbook.md)
 - [Application Screenshots Index](docs/screenshots/README.md)
