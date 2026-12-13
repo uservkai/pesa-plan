@@ -346,7 +346,7 @@ export class UsersService {
         },
         tx,
       );
-    });
+    }, { maxWait: 10000, timeout: 20000 });
 
     return {
       status: UserStatus.PENDING_DELETION,
@@ -429,7 +429,7 @@ export class UsersService {
         },
         tx,
       );
-    });
+    }, { maxWait: 10000, timeout: 20000 });
 
     return {
       cancelled: true,
