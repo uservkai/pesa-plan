@@ -2,7 +2,7 @@
 
 ## 1. Current Status & Plan Verification
 
-> **Important:** Neon plan tier, exact PITR restore window, and retention settings cannot be verified from the repository alone and require checking the Neon Console (**Project → Settings → Storage / History**).
+> **Important:** Neon plan tier, exact PITR restore window, and retention settings cannot be verified from the repository alone and require checking the Neon Console (**Project → Settings → Storage / History**). No live Neon PITR restore drill has been executed as part of repository verification.
 
 Typical Neon plan capabilities (verify your actual plan in the Neon Console):
 - **Free plan:** Instant branching and Point-in-Time Restore (PITR) within a short history window (typically 24 hours / up to 7 days depending on current Neon Free tier limits).

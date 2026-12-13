@@ -26,7 +26,7 @@ User (single platform identity)
 2. **Financial math:** Monetary values use PostgreSQL `DECIMAL(19, 4)` and `decimal.js` / Prisma `Decimal`. JavaScript `number` arithmetic is prohibited for monetary calculations.
 3. **MVP account types:** Fundraising/Harambee, Share-Based Savings, Savings & Lending, plus basic Welfare/Emergency and Custom account types built on the shared transaction/ledger/approval core. Specialized Merry-Go-Round rotation scheduling is deferred post-MVP per SRS §3.2.
 4. **Testing:** Jest is used exclusively across both backend and frontend (`ts-jest`, `@nestjs/testing`, `supertest`, `@testing-library/react`).
-5. **Storage & Email abstractions:** Local private filesystem storage + non-sending dev SMTP fallback for development; S3-compatible object storage + configurable SMTP for production.
+5. **Storage abstraction:** Private local filesystem storage (`STORAGE_PROVIDER=local`) for development; S3-compatible private object storage (Cloudflare R2 via `STORAGE_PROVIDER=s3` or `r2`) required in production.
 6. **Authentication extensibility:** MFA is deferred in MVP, with `User.mfaEnabled` and `User.mfaMethod` reserved in the schema for clean Phase 2+ extension.
 
 ## 4. Implementation Phases

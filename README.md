@@ -1,58 +1,183 @@
 # Pesa-plan
 
-**Deployed Group Financial Management, Accountability, and Reconciliation Platform**
+**Group Financial Management, Accountability, and Reconciliation Platform**
 
-Pesa-plan is a deployed, non-custodial, multi-tenant financial management platform built for informal groups, chamas, and organised collectives (with `KES` and `Africa/Nairobi` defaults). Actual funds remain in external bank, M-Pesa, or cash arrangements; Pesa-plan records, tracks, and reconciles financial activity, memberships, approvals, and accountability reports without acting as a payment processor or custodian.
+Pesa-plan is a non-custodial, multi-tenant financial management platform built for informal groups, chamas, and organised collectives (defaulting to `KES` and `Africa/Nairobi`). It helps groups manage memberships, financial accounts, double-entry ledgers, fundraising campaigns, share-based savings, loans, expenses, welfare disbursements, and external statement reconciliation.
+
+> **Non-custodial operating model:** Pesa-plan manages **financial records**, not **actual funds**. All money remains in the group's external bank accounts, mobile money arrangements (such as M-Pesa), or physical cash box. Pesa-plan does not hold deposits, process payments, or move money between external accounts. Every posted internal record is backed by an immutable double-entry ledger and reconciled against external statements.
+
+---
 
 ## Live Deployment
 
 - **Frontend (Vercel):** https://pesa-plan.vercel.app/
-- **Backend (Render):** https://pesa-plan.onrender.com
+- **Backend API (Render):** https://pesa-plan.onrender.com
 - **API Health Check:** https://pesa-plan.onrender.com/api/v1/health
+- **API Readiness Probe:** https://pesa-plan.onrender.com/api/v1/health/ready
 - **Swagger / OpenAPI Docs:** https://pesa-plan.onrender.com/api/docs
 
-> **Non-custodial model:** Pesa-plan does not hold, move, or process member money. All cash remains in the group's external bank accounts, mobile money (M-Pesa), or cash box. Every posted internal entry is backed by an immutable double-entry ledger and reconciled against external statements.
+---
 
-## Implemented Features
+## Application Screenshots
 
-- **Authentication & Sessions:** User registration, login with password show/hide toggle, JWT access tokens, `httpOnly` refresh-token cookie rotation (`pesa_refresh_token`), session tracking (`UserSession`), logout, logout-all, and password reset workflows.
-- **Groups, Memberships & Governance:** Group creation, email/phone/code invitations, membership requests, active group switching, role-based access control (`OWNER`, `CHAIRPERSON`, `TREASURER`, `SECRETARY`, `AUDITOR`, `MEMBER`), separate official positions (`CHAIRPERSON`, `TREASURER`, `SECRETARY`, etc. — assignable without surrendering ownership), and dedicated ownership transfer.
-- **Financial Accounts & Access Control:** Account creation across `FUNDRAISING`, `SHARE_SAVINGS`, `SAVINGS_LENDING`, `WELFARE_EMERGENCY`, and `CUSTOM` types; group-member account visibility with optional per-account `AccountMembership` roles and permission overrides; account deactivation/closure, reopening with audit reason, and deletion protection on active accounts.
-- **Double-Entry Ledger & Audit Trail:** Account-scoped chart of accounts, `DRAFT` → `SUBMITTED` → `POSTED` transaction lifecycle, atomic balanced journal lines (`DECIMAL(19, 4)` + `decimal.js`), immutable posted entries with reversal transactions, idempotency protection, and immutable `AuditLog` records.
-- **Fundraising / Harambee:** Campaign creation, member pledges, contribution tracking, and ledger posting.
-- **Share-Based Savings & Investment Pool:** Share purchases and redemptions, periodic contribution schedules and obligations (`WEEKLY`, `FORTNIGHTLY`, `MONTHLY`, `QUARTERLY`, `HALF_YEARLY`, `ANNUAL`, `CUSTOM`), advance/partial prepayments, configurable penalties and waivers, time-weighted (`TIME_WEIGHTED_SHARES`) and configurable return distributions, loan-offset settlements, and pool cash-availability checks (`1000`/`1100` cash accounts).
+### 1. Public Homepage
+![Public Homepage](docs/screenshots/01-public-homepage.png)
+*Public landing page presenting Pesa-plan's non-custodial group financial management model.*
+
+### 2. Authentication (Login & Registration)
+![Login Screen](docs/screenshots/02-login-register.png)
+*User sign-in screen with JWT and refresh-cookie session authentication.*
+
+![Registration Screen](docs/screenshots/02-register.png)
+*New user registration screen.*
+
+### 3. Authenticated Dashboard
+![Authenticated Dashboard](docs/screenshots/03-auth-dashboard.png)
+*Authenticated workspace overview showing active group context and key financial summaries.*
+
+### 4. Group & Membership Management
+![Group and Membership Management](docs/screenshots/04-group-memberships.png)
+*Group governance panel for managing members, roles, official positions, and invitations.*
+
+### 5. Financial Accounts
+![Financial Accounts](docs/screenshots/11-financial-accounts.png)
+*Multi-account overview across fundraising, share savings, savings & lending, and welfare accounts.*
+
+### 6. Fundraising & Contributions
+![Fundraising and Contributions](docs/screenshots/05-fundraising-contributions.png)
+*Harambee/fundraising campaign tracking with member pledges and recorded contributions.*
+
+### 7. Savings & Lending
+![Savings and Lending Overview](docs/screenshots/06-savings-lending.png)
+*Member savings deposits, withdrawals, and loan management.*
+
+![Savings and Lending Details](docs/screenshots/06-savings-lending-1.png)
+*Loan application, approval, and repayment tracking.*
+
+### 8. Shares & Investments
+![Shares and Investments](docs/screenshots/07-shares-investments.png)
+*Shareholdings, contribution schedules, and time-weighted return distributions.*
+
+### 9. Expenses & Approvals
+![Expenses and Approvals](docs/screenshots/08-expenses-approvals.png)
+*Expense submission and multi-step approval workflow with separation of duties.*
+
+### 10. Statement Reconciliation & Financial Reports
+![Statement Reconciliation](docs/screenshots/09-reconciliation-reports.png)
+*External bank/M-Pesa statement upload and transaction reconciliation.*
+
+![Financial Reports](docs/screenshots/09-reconciliation-reports-1.png)
+*Reconciliation results and financial reporting views.*
+
+### 11. User Profile & Account Deletion Controls
+![User Profile](docs/screenshots/10-profile.png)
+*Authenticated user profile management.*
+
+![Account Deletion Controls](docs/screenshots/10-profile-account-deletion.png)
+*Self-service account deletion request with 90-day grace period and cancellation controls.*
+
+---
+
+## Core Capabilities
+
+All capabilities documented below reflect implemented functionality in the current codebase:
+
+- **User Authentication & Account Management:** Registration, login, JWT access tokens, `httpOnly` refresh-token cookie rotation (`pesa_refresh_token`), `UserSession` tracking, logout, logout-all, password reset workflows, and profile management (`GET/PATCH /api/v1/users/me`).
+- **Account Deletion Lifecycle (90-Day Grace Period):** Users can request account deletion (`POST /api/v1/users/me/deletion-request`), which immediately revokes active sessions and schedules deletion 90 days ahead (`ACCOUNT_DELETION_GRACE_DAYS = 90`). Pending requests can be cancelled during the grace period (`POST /api/v1/users/me/deletion-cancel`). Financial and audit records are retained for group ledger integrity.
+- **Groups, Memberships & Governance:** Group creation, invitations, membership requests, active group switching, role-based access control (`OWNER`, `CHAIRPERSON`, `TREASURER`, `SECRETARY`, `AUDITOR`, `MEMBER`), assignable official positions without surrendering ownership, and dedicated ownership transfer.
+- **Financial Accounts & Access Control:** Account creation across `FUNDRAISING`, `SHARE_SAVINGS`, `SAVINGS_LENDING`, `WELFARE_EMERGENCY`, and `CUSTOM` types; group-member visibility with optional per-account `AccountMembership` roles and permission overrides; account deactivation/closure, reopening with an audit reason, and deletion protection on active accounts.
+- **Double-Entry Accounting & Ledger Management:** Account-scoped chart of accounts, `DRAFT` → `SUBMITTED` → `POSTED` transaction lifecycle, atomic balanced journal lines (`DECIMAL(19, 4)` in PostgreSQL + `decimal.js` in TypeScript), immutable posted entries corrected only via reversal transactions, idempotency protection, and immutable `AuditLog` records.
+- **Fundraising, Pledges & Contributions:** Campaign creation, member pledges, contribution tracking, and ledger posting.
 - **Savings & Lending:** Member savings deposits and withdrawals, loan eligibility checks, loan applications, approval reviews, optional `SHARE_SAVINGS` funding-pool integration, disbursements, interest assessments (crediting `2210` Due to Funding Pool on pool-funded loans), and principal/interest repayments.
-- **Expenses, Approvals & Welfare:** Expense submission and approval workflows (with self-approval separation) and welfare/emergency assistance requests linked to disbursements.
-- **External Statement Reconciliation:** Statement upload/parsing (CSV/JSON), transaction matching, duplicate/discrepancy detection, and reconciliation status tracking.
-- **Reporting, Notifications & Integrity Controls:** Ledger summaries, financial report exports, in-app notifications (`NotificationsModule`), request throttling, Helmet security headers, and strict DTO validation.
+- **Shares & Investments:** Share purchases and redemptions, periodic contribution schedules and obligations (`WEEKLY`, `FORTNIGHTLY`, `MONTHLY`, `QUARTERLY`, `HALF_YEARLY`, `ANNUAL`, `CUSTOM`), advance/partial prepayments, configurable penalties and waivers, time-weighted (`TIME_WEIGHTED_SHARES`) and configurable return distributions, loan-offset settlements, and pool cash-availability checks (`1000`/`1100` cash accounts).
+- **Expenses, Welfare & Approvals:** Expense submission and approval workflows (with self-approval separation) and welfare/emergency assistance requests linked to disbursements.
+- **Statement Reconciliation:** External statement upload and parsing (`.csv`, `.xlsx`, `.xls`), automated and manual transaction matching, duplicate/discrepancy detection, and reconciliation session tracking.
+- **Private Financial Statement Storage (Cloudflare R2):** Uploaded statements are stored privately using S3-compatible object storage (`@aws-sdk/client-s3` configured for Cloudflare R2 in staging/production, or a private local directory in development) and downloaded only through authenticated, permission-checked API endpoints (`GET /api/v1/accounts/:accountId/statements/:statementId/download`).
+- **Financial Reporting, Audit Trails & Notifications:** Ledger summaries, financial report exports, immutable audit logs, and in-app notifications (`NotificationsModule`).
 
-## Technology Stack
+---
 
-- **Architecture:** Modular monolith (NestJS REST API + React SPA)
-- **Frontend:** React, Vite, TypeScript (`apps/web`), deployed on **Vercel**
-- **Backend:** NestJS, TypeScript (`apps/api`), deployed on **Render**
-- **Database & ORM:** PostgreSQL + Prisma (`apps/api/prisma/schema.prisma`), hosted on **Neon**
-- **Financial Precision:** `DECIMAL(19, 4)` in PostgreSQL + `decimal.js` / Prisma `Decimal` in TypeScript (no binary floating-point arithmetic for money)
-- **Testing:** Jest, Supertest, and React Testing Library (`apps/api` and `apps/web`)
-- **API Documentation:** Swagger / OpenAPI (`/api/docs`)
+## Technical Architecture
 
-## Node.js Compatibility
+- **Architecture Style:** Modular monolith (NestJS REST API + decoupled React SPA)
+- **Frontend (`apps/web`):**
+  - React `^19.3.1`, React Router `^7.5.1`, TypeScript `~6.0.3`, Vite `^8.4.1`
+  - Deployed on **Vercel** (`apps/web/vercel.json` SPA rewrites)
+- **Backend (`apps/api`):**
+  - NestJS `^11.2.12`, TypeScript `~6.0.3`, Swagger / OpenAPI (`@nestjs/swagger` `^11.4.8`)
+  - Deployed on **Render**
+- **Database & ORM:**
+  - **Neon PostgreSQL** with **Prisma ORM** `6.19.3` (`@prisma/client` `6.19.3`)
+  - Financial precision enforced with `DECIMAL(19, 4)` in PostgreSQL and `decimal.js` (`^10.6.0`) in TypeScript
+- **Authentication & Sessions:**
+  - JWT access tokens (`@nestjs/jwt` `^12.0.5`) and `httpOnly` refresh-token cookies (`SameSite=None; Secure` in production, `SameSite=Lax` in development)
+- **Private Object Storage:**
+  - Cloudflare R2 (S3-compatible) via `@aws-sdk/client-s3` (`^3.1188.0`) in staging/production; private local directory in development
+- **Node.js & npm:**
+  - Node.js `>= 22.0.0` (`.nvmrc` pinned to `24`) and npm `>= 10.0.0`
 
-- **Supported engines:** Node.js `>= 22.0.0` and npm `>= 10.0.0` (`.nvmrc` pinned to `24`).
+---
 
-## Screenshots
+## Project Structure
 
-No genuine application screenshot is currently committed in this repository; an application screenshot still needs to be captured from the running frontend and added under `docs/screenshots/`.
+```text
+pesa-plan/
+├── apps/
+│   ├── api/                        # NestJS REST API (@pesa-plan/api)
+│   │   ├── prisma/
+│   │   │   ├── migrations/         # 7 Prisma PostgreSQL migrations
+│   │   │   ├── schema.prisma       # Relational database schema
+│   │   │   ├── seed.ts             # System roles and permissions seed
+│   │   │   └── verify-restored-db.ts # Read-only DB & ledger integrity check
+│   │   ├── src/
+│   │   │   ├── accounts/           # Financial accounts & account memberships
+│   │   │   ├── audit/              # Immutable audit logging
+│   │   │   ├── auth/               # JWT auth, sessions & refresh cookies
+│   │   │   ├── common/             # Filters, idempotency, money utils, middleware
+│   │   │   ├── config/             # Environment & Swagger configuration
+│   │   │   ├── contact/            # Public contact form submissions
+│   │   │   ├── expenses/           # Expense submissions & approvals
+│   │   │   ├── fundraising/        # Campaigns, pledges & contributions
+│   │   │   ├── groups/             # Groups, memberships, roles & positions
+│   │   │   ├── health/             # /health and /health/ready endpoints
+│   │   │   ├── ledger/             # Chart of accounts, journals & reversals
+│   │   │   ├── monitoring/         # Structured request/error logging & alerts
+│   │   │   ├── notifications/      # In-app user notifications
+│   │   │   ├── prisma/             # PrismaService lifecycle wrapper
+│   │   │   ├── rbac/               # Group & account permission guards
+│   │   │   ├── reconciliation/     # Statement upload, parsing & matching
+│   │   │   ├── savings-lending/    # Savings deposits, withdrawals & loans
+│   │   │   ├── shares/             # Share pools, schedules & distributions
+│   │   │   ├── storage/            # Local & S3/R2 private file storage
+│   │   │   ├── users/              # User profiles & 90-day deletion lifecycle
+│   │   │   └── welfare/            # Welfare/emergency assistance workflows
+│   │   └── test/                   # NestJS + Supertest E2E test suites
+│   └── web/                        # React + Vite SPA (@pesa-plan/web)
+│       ├── src/
+│       │   ├── components/         # Shared UI & domain panels
+│       │   ├── context/            # Auth & active group state
+│       │   ├── layouts/            # Public & authenticated app shells
+│       │   ├── pages/              # Route-level pages
+│       │   ├── services/           # Typed API client modules
+│       │   └── utils/              # Formatting & client helpers
+│       └── vercel.json             # Vercel SPA rewrite configuration
+├── docs/                           # Architecture, DB, API, security & ops docs
+│   └── screenshots/                # Submission screenshot checklist
+├── .env.example                    # Environment variable template (placeholders)
+└── package.json                    # Monorepo scripts and workspaces
+```
 
-## Windows Local Setup (PowerShell)
+---
+
+## Local Development Setup (Windows PowerShell)
 
 ### Prerequisites
 
-1. **Node.js LTS** (`>= 22.0.0`) and **npm** (`>= 10.0.0`)
+1. **Node.js** `>= 22.0.0` (`.nvmrc` is set to `24`) and **npm** `>= 10.0.0`
 2. **Git**
-3. **PostgreSQL** (local PostgreSQL 16+ or a Neon/hosted PostgreSQL connection string)
+3. **PostgreSQL** (local PostgreSQL 16+ or a development Neon PostgreSQL connection string)
 
-### Setup Steps
+### Installation & Configuration
 
 ```powershell
 # 1. Clone the repository and enter the workspace
@@ -62,27 +187,24 @@ Set-Location pesa-plan
 # 2. Install workspace dependencies
 npm install
 
-# 3. Configure environment variables
+# 3. Create your local environment file from the template
 Copy-Item .env.example .env
-# Edit .env (and optionally apps/api/.env) with your local values
+# Edit .env with your local DATABASE_URL and settings (never commit .env)
 ```
 
-Required environment variables (see [`.env.example`](.env.example); never commit real secrets):
+> **Local vs. Production Configuration:**
+> - In **local development** (`NODE_ENV=development`), `STORAGE_PROVIDER=local` stores uploaded statements in `./storage/private`, and `configuration.ts` provides development fallback JWT secrets if `JWT_SECRET` / `JWT_REFRESH_SECRET` are omitted.
+> - In **production** (`NODE_ENV=production`), startup **strictly requires** explicit `JWT_SECRET`, `JWT_REFRESH_SECRET`, and `STORAGE_PROVIDER=s3` (or `r2`) with all Cloudflare R2 bucket credentials (`STORAGE_BUCKET`, `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`). Local filesystem storage is rejected in production.
 
-- `DATABASE_URL` — PostgreSQL connection string
-- `JWT_SECRET` — strong random access-token secret (required in production)
-- `JWT_REFRESH_SECRET` — strong random refresh-token secret (required in production)
-- `CORS_ORIGINS` — comma-separated allowed frontend origins (e.g. `http://localhost:5173`)
-- `VITE_API_URL` — public API base URL for the Vite frontend (e.g. `http://localhost:3000/api/v1`)
-- `API_PORT` / `PORT` — API listening port (defaults to `3000`)
+### Database & Application Startup
 
 ```powershell
-# 4. Validate Prisma schema, generate Prisma Client, and apply migrations
+# 4. Validate Prisma schema and generate Prisma Client
 npm run prisma:validate
 npm run prisma:generate
-npm run prisma:migrate:dev
 
-# 5. Seed system roles and permissions
+# 5. Apply development migrations and seed system roles/permissions
+npm run prisma:migrate:dev
 npm run prisma:seed
 
 # 6. Start the API and Web frontend in separate PowerShell terminals
@@ -91,41 +213,144 @@ npm run dev:web
 ```
 
 Local URLs:
-- Frontend: `http://localhost:5173`
-- API: `http://localhost:3000/api/v1`
-- Swagger docs: `http://localhost:3000/api/docs`
+- **Frontend:** `http://localhost:5173`
+- **API Base URL:** `http://localhost:3000/api/v1`
+- **Swagger Docs:** `http://localhost:3000/api/docs`
 
-### Useful Workspace Commands
+### Workspace Commands
 
 | Command | Description |
 | --- | --- |
 | `npm run typecheck` | Run TypeScript type checking in `apps/api` and `apps/web` |
 | `npm run build` | Build both `apps/api` and `apps/web` |
+| `npm test` | Run all unit/component tests (`test:api` and `test:web`) |
 | `npm run test:api` | Run API Jest unit tests (`apps/api/src/**/*.spec.ts`) |
 | `npm run test:api:e2e` | Run API NestJS + Supertest E2E suites (`apps/api/test/*.e2e-spec.ts`) |
-| `npm run test:web` | Run Web Jest + React Testing Library component tests (`apps/web/src/**/*.spec.tsx`) |
+| `npm run test:web` | Run Web Jest + React Testing Library tests (`apps/web/src/**/*.spec.tsx`) |
 | `npm run prisma:validate` | Validate `apps/api/prisma/schema.prisma` |
 | `npm run prisma:generate` | Generate `@prisma/client` |
 | `npm run prisma:migrate:dev` | Apply Prisma migrations in development |
-| `npm run prisma:migrate:deploy` | Apply pending Prisma migrations in deployment |
+| `npm run prisma:migrate:deploy` | Apply pending Prisma migrations in staging/production |
 | `npm run prisma:seed` | Seed system roles and permissions |
+
+---
+
+## Environment Variables
+
+Use [`.env.example`](.env.example) as a reference. Never commit real secrets, tokens, or database URLs.
+
+### Backend Variables (`apps/api` / Render)
+
+These variables belong **exclusively to the backend** and must never be exposed in frontend environment settings:
+
+| Variable | Purpose | Example / Placeholder |
+| --- | --- | --- |
+| `NODE_ENV` | Runtime environment (`development`, `test`, `production`) | `development` |
+| `APP_TIMEZONE` | Default application timezone | `Africa/Nairobi` |
+| `DEFAULT_CURRENCY` | Default currency code | `KES` |
+| `API_PORT` / `PORT` | API listening port (`PORT` is injected by Render) | `3000` |
+| `API_URL` | Public API base URL | `http://localhost:3000` |
+| `WEB_URL` | Public frontend URL | `http://localhost:5173` |
+| `CORS_ORIGINS` | Comma-separated allowed frontend origins | `http://localhost:5173` |
+| `DATABASE_URL` | PostgreSQL connection string | `postgresql://USER:PASSWORD@HOST:PORT/DB?schema=public` |
+| `JWT_SECRET` | Strong random access-token secret (required in production) | `<strong-random-secret>` |
+| `JWT_REFRESH_SECRET` | Strong random refresh-token secret (required in production) | `<strong-random-secret>` |
+| `JWT_ACCESS_EXPIRES_IN` | Access token TTL | `15m` |
+| `JWT_REFRESH_EXPIRES_IN` | Refresh token TTL | `7d` |
+| `STORAGE_PROVIDER` | `local` (dev only) or `s3` / `r2` (required in production) | `local` |
+| `STORAGE_LOCAL_DIR` | Private local directory when `STORAGE_PROVIDER=local` | `./storage/private` |
+| `STORAGE_MAX_FILE_SIZE_BYTES` | Max statement upload size in bytes | `10485760` |
+| `STORAGE_BUCKET` | Private Cloudflare R2 bucket name | `pesa-plan-statements-private` |
+| `STORAGE_REGION` | S3/R2 region (`auto` for Cloudflare R2) | `auto` |
+| `STORAGE_ENDPOINT` | Cloudflare R2 S3-compatible endpoint | `https://<account-id>.r2.cloudflarestorage.com` |
+| `STORAGE_ACCESS_KEY_ID` | R2 Access Key ID | `<r2-access-key-id>` |
+| `STORAGE_SECRET_ACCESS_KEY` | R2 Secret Access Key | `<r2-secret-access-key>` |
+| `ALERT_WEBHOOK_URL` | Optional webhook URL for critical 5xx / storage / DB alerts | *(optional)* |
+
+### Frontend Variables (`apps/web` / Vercel)
+
+| Variable | Purpose | Example / Placeholder |
+| --- | --- | --- |
+| `VITE_API_URL` | Public API base URL compiled into the Vite bundle | `http://localhost:3000/api/v1` |
+
+> **Security note:** Never place `JWT_SECRET`, `JWT_REFRESH_SECRET`, `DATABASE_URL`, or R2 credentials in Vercel frontend environment variables.
+
+---
+
+## Deployment
+
+Pesa-plan is deployed across Vercel (frontend), Render (API), Neon (PostgreSQL), and Cloudflare R2 (private object storage).
+
+### Frontend on Vercel (`apps/web`)
+- **Root Directory:** `apps/web`
+- **Build Command:** `npm run build` (`tsc -b && vite build`)
+- **Output Directory:** `dist`
+- **SPA Routing:** [`apps/web/vercel.json`](apps/web/vercel.json) rewrites `/(.*)` to `/index.html`
+- **Environment Variable:** `VITE_API_URL=https://pesa-plan.onrender.com/api/v1`
+- **Deployed URL:** https://pesa-plan.vercel.app/
+
+### Backend on Render (`apps/api`)
+- **Build Command:** `npm ci && npm run prisma:generate && npm run build:api`
+- **Start Command:** `npm --workspace=apps/api run start:prod` (`node dist/main`)
+- **Database Migrations:** `npm run prisma:migrate:deploy`
+- **Deployed URL:** https://pesa-plan.onrender.com
+
+> **Environment Isolation (Staging vs. Production):** Production Cloudflare R2 credentials (`STORAGE_BUCKET`, `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`) must match the production R2 bucket. Any staging environment must use separate R2 buckets, separate API tokens, and a separate Neon database branch.
+
+---
+
+## API Documentation
+
+Interactive OpenAPI / Swagger documentation is served by the NestJS backend:
+
+- **Production Swagger UI:** https://pesa-plan.onrender.com/api/docs
+- **Local Swagger UI:** `http://localhost:3000/api/docs`
+
+To test protected endpoints in Swagger UI:
+1. Call `POST /api/v1/auth/login` (or `/api/v1/auth/register`) to obtain an `accessToken`.
+2. Click **Authorize** in Swagger UI and paste the JWT access token into the `access-token` Bearer scheme.
+
+---
 
 ## Testing
 
-- **Unit & Component Tests (`npm run test:api`, `npm run test:web`):** Fast, isolated tests using mocked Prisma/fetch dependencies to verify RBAC guards, money precision, idempotency, share schedules, loan calculations, reconciliation parsing, and React UI components.
-- **End-to-End Tests (`npm run test:api:e2e`):** Full NestJS HTTP + Supertest suites running against PostgreSQL to verify authentication, group membership and account visibility, official positions, double-entry ledger balancing, reversals, share pool workflows, and pool-funded loans.
+- **Unit & Component Tests (`npm test`):** Isolated Jest suites using mocked Prisma/fetch dependencies to verify RBAC guards, money precision, idempotency, share schedules, loan calculations, storage handling, reconciliation parsing, account deletion, and React UI components.
+- **End-to-End Tests (`npm run test:api:e2e`):** Full NestJS HTTP + Supertest suites (`app.e2e-spec.ts`, `phase6-group-accounts.e2e-spec.ts`, `phase6-financial-workflows.e2e-spec.ts`, `compliance-workflows.e2e-spec.ts`) requiring an isolated PostgreSQL database.
 
-Verified suite inventory and latest run results:
-- **API Unit Tests (`npm run test:api`):** 19 suites, 92 tests passed.
-- **Web Component Tests (`npm run test:web`):** 7 suites, 21 tests passed.
-- **API E2E Tests (`npm run test:api:e2e`):** 3 suites (`app.e2e-spec.ts`, `phase6-group-accounts.e2e-spec.ts`, `phase6-financial-workflows.e2e-spec.ts`), 8 tests passed.
+Verified test results from the current workspace:
+- **API Unit Tests (`npm run test:api`):** **25 suites, 123 tests passed**
+- **Web Component Tests (`npm run test:web`):** **10 suites, 38 tests passed**
+- **Typecheck (`npm run typecheck`) & Build (`npm run build`):** **Passed**
+- **API E2E Tests (`npm run test:api:e2e`):** **4 suites, 12 tests passed** (executed against the isolated Neon test branch).
 
-## Documentation
+---
 
-- [Product Proposal](docs/Pesa-plan-Proposal.md)
-- [Software Requirements Specification (SRS)](docs/Pesa-plan-SRS.md)
+## Security & Data Handling
+
+- **Role-Based Access Control (RBAC):** Server-side guards (`JwtAuthGuard`, `GroupPermissionGuard`, `AccountPermissionGuard`) enforce authentication, active group membership, account-level permissions, and account status on every protected route.
+- **Private Statement Storage & Authenticated Downloads:** Statement files are stored privately outside public web roots (Cloudflare R2 in production, private local directory in development) and served only through `GET /api/v1/accounts/:accountId/statements/:statementId/download` after verifying `RECONCILE_TRANSACTIONS` permission.
+- **Immutable Posted Ledger Entries:** Posted `FinancialTransaction` and `JournalEntry` records cannot be edited or deleted; corrections are recorded via reversal transactions.
+- **Account Deletion & Financial-Record Retention:** Deletion requests enforce a 90-day grace period with immediate session revocation while preserving group financial and audit records for accountability.
+- **Non-Custodial Handling of Funds:** Pesa-plan never holds or transfers real money; it records and reconciles external financial activity.
+- **Monitoring & Health Endpoints:** `MonitoringService` emits structured JSON logs and optional webhook alerts (`ALERT_WEBHOOK_URL`) for 5xx/storage/DB failures. `/api/v1/health` reports service/DB/storage status and `/api/v1/health/ready` returns `503 Service Unavailable` if the database is unreachable.
+
+---
+
+## Limitations
+
+- **No Live Email / OTP Delivery:** Transactional email delivery, email ownership verification, and OTP password recovery are not active in the current implementation.
+- **MFA Deferred:** `User.mfaEnabled` and `User.mfaMethod` exist in the schema for future extension, but TOTP / authenticator-app MFA is not yet implemented.
+- **No Direct Payment Rails:** Consistent with the non-custodial model, M-Pesa STK Push, bank APIs, and automated external payouts are not integrated.
+- **Manual Operational Verification:** Live production R2 upload/download checks and Neon PITR restore drills require access to the live deployment dashboards.
+
+---
+
+## Documentation & Submission Assets
+
 - [Architecture Overview](docs/architecture.md)
 - [Database Design](docs/database.md)
 - [API Overview](docs/api.md)
 - [Security & Financial Governance](docs/security.md)
-- [Deployment Guide](docs/deployment.md)
+- [Deployment Guide](DEPLOYMENT.md) (and [detailed deployment notes](docs/deployment.md))
+- [Neon Recovery Runbook](docs/recovery-runbook.md)
+- [Application Screenshots Index](docs/screenshots/README.md)

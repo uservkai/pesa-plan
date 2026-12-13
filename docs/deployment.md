@@ -1,5 +1,7 @@
 # Pesa-plan Deployment Guide
 
+> For the primary submission deployment reference, see the root [DEPLOYMENT.md](../DEPLOYMENT.md).
+
 ## 1. Deployed Infrastructure
 
 Pesa-plan is deployed across three managed services:
@@ -85,14 +87,14 @@ Required Render environment variables (never commit or expose actual values):
 ### Completed
 - Deployed React/Vite SPA on Vercel with SPA fallback rewrites (`apps/web/vercel.json`).
 - Deployed NestJS API on Render with Helmet, rate limiting (`ThrottlerModule`), strict `ValidationPipe`, and Swagger docs (`/api/docs`).
-- Connected Neon PostgreSQL database with all 5 Prisma migrations applied (`prisma migrate status` up to date).
+- Connected Neon PostgreSQL database with all 7 Prisma migrations in `apps/api/prisma/migrations`.
 - Configured cross-origin `CORS_ORIGINS` and production `SameSite=None; Secure` `httpOnly` refresh cookies.
+- Implemented Cloudflare R2 (`s3`/`r2`) private object storage requirement in production (`apps/api/src/config/configuration.ts` and `StorageService`).
 
-### Outstanding / Not Yet Configured in Repository
-- **Private S3 Object Storage:** `.env.example` defaults to `STORAGE_PROVIDER=local`; S3-compatible private bucket storage is not configured or verified in this repo.
-- **Transactional SMTP Email:** `.env.example` leaves `SMTP_HOST` empty (dev fallback); production SMTP delivery is not verified here.
-- **Automated Backups & Recovery Testing:** Neon automated backup retention and restore drills are not verified in the repository.
-- **Monitoring, Alerting & Custom Domains:** External uptime monitoring, alerting pipelines, and custom domains are not configured in the repository.
+### Outstanding / Requires Live Dashboard Verification
+- **Production R2 Bucket & Credentials:** Production R2 credentials (`STORAGE_BUCKET`, `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`) must be configured in Render to match the production bucket; staging must use separate R2 credentials and resources. Live R2 upload/download verification requires running against the deployed service.
+- **Automated Backups & Recovery Testing:** Neon automated backup retention and PITR restore drills must be verified in the Neon Console (see `docs/recovery-runbook.md`).
+- **Monitoring, Alerting & Custom Domains:** `ALERT_WEBHOOK_URL` is supported in the API for critical error alerts; external uptime monitoring and custom domains are configured outside the repository.
 
 ---
 
