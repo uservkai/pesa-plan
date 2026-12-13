@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { AppShell } from './layouts/AppShell';
@@ -127,6 +129,70 @@ describe('AppShell & Account Deletion Workflows', () => {
       'href',
       '/contact',
     );
+  });
+
+  it('positions mobile menu button on the right, anchors drawer to the left, and handles backdrop/Escape/scroll-lock', () => {
+    const { container } = render(
+      <MemoryRouter initialEntries={['/dashboard']}>
+        <Routes>
+          <Route
+            path="/dashboard"
+            element={
+              <AppShell>
+                <div>Dashboard Content</div>
+              </AppShell>
+            }
+          />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    // Header ordering: brand mark and title come before the right-aligned Menu toggle button
+    const headingRow = container.querySelector('.topbar-heading-row');
+    expect(headingRow).not.toBeNull();
+    const children = Array.from(headingRow!.children);
+    const brandIndex = children.findIndex((el) => el.classList.contains('topbar-brand-mark'));
+    const titleIndex = children.findIndex((el) => el.classList.contains('topbar-title-wrap'));
+    const toggleIndex = children.findIndex((el) => el.classList.contains('mobile-nav-toggle'));
+    expect(brandIndex).toBeGreaterThanOrEqual(0);
+    expect(titleIndex).toBeGreaterThan(brandIndex);
+    expect(toggleIndex).toBeGreaterThan(titleIndex);
+
+    // Verify CSS rules for asymmetric mobile layout (right-aligned toggle, left-anchored drawer sliding L->R)
+    const css = fs.readFileSync(path.resolve(__dirname, 'styles/global.css'), 'utf8');
+    expect(css).toMatch(/\.sidebar\s*\{[^}]*left:\s*0;[^}]*right:\s*auto;[^}]*transform:\s*translateX\(-100%\)/s);
+    expect(css).toMatch(/\.sidebar\.is-open\s*\{[^}]*transform:\s*translateX\(0\)/s);
+    expect(css).toMatch(/\.mobile-nav-toggle\s*\{[^}]*margin-left:\s*auto/s);
+    expect(css).toMatch(/\.nav-link\s*\{[^}]*text-align:\s*left/s);
+
+    const toggleBtn = screen.getByRole('button', { name: /Open navigation menu/i });
+    const sidebar = screen.getByRole('complementary', { name: /Primary navigation/i });
+
+    // Open drawer -> locks body scroll
+    fireEvent.click(toggleBtn);
+    expect(sidebar).toHaveClass('is-open');
+    expect(document.body.style.overflow).toBe('hidden');
+
+    // Backdrop click closes drawer and restores body scroll
+    const backdrop = container.querySelector('.mobile-nav-backdrop');
+    expect(backdrop).not.toBeNull();
+    fireEvent.click(backdrop!);
+    expect(sidebar).not.toHaveClass('is-open');
+    expect(document.body.style.overflow).toBe('');
+
+    // Re-open and close with Escape key
+    fireEvent.click(screen.getByRole('button', { name: /Open navigation menu/i }));
+    expect(sidebar).toHaveClass('is-open');
+    expect(document.body.style.overflow).toBe('hidden');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(sidebar).not.toHaveClass('is-open');
+    expect(document.body.style.overflow).toBe('');
+
+    // Re-open and close with sidebar close button
+    fireEvent.click(screen.getByRole('button', { name: /Open navigation menu/i }));
+    fireEvent.click(within(sidebar).getByRole('button', { name: /Close navigation menu/i }));
+    expect(sidebar).not.toHaveClass('is-open');
+    expect(document.body.style.overflow).toBe('');
   });
 
   it('requires disclaimer, password, and explicit confirmation, then supports cancellation', async () => {

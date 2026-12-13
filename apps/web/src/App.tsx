@@ -24,12 +24,33 @@ import { TermsPage } from './pages/TermsPage';
 import { TransactionsPage } from './pages/TransactionsPage';
 
 function ProtectedLayout() {
-  const { user, initializing } = useAuth();
+  const { user, initializing, sessionError, retrySession } = useAuth();
 
   if (initializing) {
     return (
       <div className="auth-layout">
         <p className="status-banner status-loading">Restoring session…</p>
+      </div>
+    );
+  }
+
+  if (!user && sessionError) {
+    return (
+      <div className="auth-layout">
+        <div className="auth-card card">
+          <div className="status-banner status-error" role="alert">
+            {sessionError}
+          </div>
+          {retrySession && (
+            <button
+              type="button"
+              className="btn btn-full"
+              onClick={() => void retrySession()}
+            >
+              Retry Session
+            </button>
+          )}
+        </div>
       </div>
     );
   }

@@ -131,6 +131,7 @@ code {
   color: #d6e0e7;
   text-decoration: none;
   font-size: 0.92rem;
+  text-align: left;
 }
 
 .nav-link:hover {
@@ -805,17 +806,18 @@ code {
   .sidebar {
     position: fixed;
     top: 0;
-    right: 0;
-    left: auto;
+    left: 0;
+    right: auto;
     bottom: 0;
     width: min(290px, 85vw);
     z-index: 60;
     padding: 1.1rem 1rem;
     overflow-y: auto;
-    transform: translateX(100%);
+    overflow-x: hidden;
+    transform: translateX(-100%);
     visibility: hidden;
     transition: transform 0.2s ease, visibility 0.2s ease;
-    box-shadow: -12px 0 32px rgba(0, 0, 0, 0.25);
+    box-shadow: 12px 0 32px rgba(0, 0, 0, 0.25);
   }
 
   .sidebar.is-open {
@@ -829,6 +831,16 @@ code {
 
   .mobile-nav-toggle {
     display: inline-flex;
+    margin-left: auto;
+  }
+
+  .topbar-heading-row {
+    width: 100%;
+  }
+
+  .topbar-title-wrap {
+    flex: 1;
+    min-width: 0;
   }
 
   .topbar-brand-mark {

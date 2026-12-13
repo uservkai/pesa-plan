@@ -102,6 +102,17 @@ async function parseErrorMessage(response: Response): Promise<string> {
 
 let inFlightRefresh: Promise<AuthResponse> | null = null;
 
+type SessionInvalidatedListener = () => void;
+let sessionInvalidatedListener: SessionInvalidatedListener | null = null;
+
+export function setSessionInvalidatedListener(listener: SessionInvalidatedListener | null): void {
+  sessionInvalidatedListener = listener;
+}
+
+export function isAuthRejectionError(err: unknown): boolean {
+  return err instanceof ApiError && (err.status === 401 || err.status === 403);
+}
+
 function performRefreshRequest(): Promise<AuthResponse> {
   if (!inFlightRefresh) {
     inFlightRefresh = apiRequest<AuthResponse>('/auth/refresh', {
@@ -120,8 +131,11 @@ async function tryRefreshAccessToken(): Promise<string | null> {
     const data = await performRefreshRequest();
     inMemoryAccessToken = data.accessToken;
     return data.accessToken;
-  } catch {
-    inMemoryAccessToken = null;
+  } catch (err) {
+    if (isAuthRejectionError(err)) {
+      inMemoryAccessToken = null;
+      sessionInvalidatedListener?.();
+    }
     return null;
   }
 }

@@ -36,8 +36,13 @@ export function AppShell({ children }: AppShellProps) {
         setMobileNavOpen(false);
       }
     }
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [mobileNavOpen]);
 
   useEffect(() => {
@@ -119,6 +124,19 @@ export function AppShell({ children }: AppShellProps) {
       <div className="main-area">
         <header className="topbar">
           <div className="topbar-heading-row">
+            <div className="topbar-brand-mark" aria-hidden="true">
+              PP
+            </div>
+            <div className="topbar-title-wrap">
+              <h1 className="topbar-title">
+                {activeGroup ? activeGroup.name : 'Pesa-plan Workspace'}
+              </h1>
+              <p className="topbar-subtitle">
+                {activeGroup
+                  ? `Active role: ${activeGroup.currentUserRole.name} · ${activeGroup.currency}`
+                  : 'Select or create a group to begin'}
+              </p>
+            </div>
             <button
               type="button"
               className="btn btn-secondary btn-sm mobile-nav-toggle"
@@ -134,19 +152,6 @@ export function AppShell({ children }: AppShellProps) {
               )}
               <span>Menu</span>
             </button>
-            <div className="topbar-brand-mark" aria-hidden="true">
-              PP
-            </div>
-            <div className="topbar-title-wrap">
-              <h1 className="topbar-title">
-                {activeGroup ? activeGroup.name : 'Pesa-plan Workspace'}
-              </h1>
-              <p className="topbar-subtitle">
-                {activeGroup
-                  ? `Active role: ${activeGroup.currentUserRole.name} · ${activeGroup.currency}`
-                  : 'Select or create a group to begin'}
-              </p>
-            </div>
           </div>
 
           <div className="topbar-meta">

@@ -1,5 +1,12 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { authApi, groupsApi, setAccessToken, usersApi } from '../services/apiClient';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  authApi,
+  groupsApi,
+  isAuthRejectionError,
+  setAccessToken,
+  setSessionInvalidatedListener,
+  usersApi,
+} from '../services/apiClient';
 import type { GroupSummary, UserProfile } from '../types/api';
 
 interface AuthContextValue {
@@ -7,6 +14,8 @@ interface AuthContextValue {
   groups: GroupSummary[];
   activeGroup: GroupSummary | null;
   initializing: boolean;
+  sessionError?: string | null;
+  retrySession?: () => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
   register: (payload: {
     fullName: string;
@@ -23,11 +32,23 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+const TRANSIENT_REFRESH_RETRIES = 1;
+const TRANSIENT_RETRY_DELAY_MS = 150;
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [groups, setGroups] = useState<GroupSummary[]>([]);
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [initializing, setInitializing] = useState(true);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  const clearAuthState = useCallback(() => {
+    setAccessToken(null);
+    setUser(null);
+    setGroups([]);
+    setActiveGroupId(null);
+  }, []);
 
   const refreshGroups = useCallback(
     async (preferredGroupId?: string): Promise<GroupSummary[]> => {
@@ -45,17 +66,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  useEffect(() => {
-    let active = true;
-    async function bootstrapSession() {
+  const restoreSession = useCallback(async () => {
+    setSessionError(null);
+    let lastError: unknown = null;
+
+    for (let attempt = 0; attempt <= TRANSIENT_REFRESH_RETRIES; attempt += 1) {
       try {
         const auth = await authApi.refresh();
-        if (!active) return;
+        if (!mountedRef.current) return;
         setAccessToken(auth.accessToken);
         setUser(auth.user);
+        setSessionError(null);
         try {
           const list = await groupsApi.listMyGroups();
-          if (!active) return;
+          if (!mountedRef.current) return;
           setGroups(list);
           setActiveGroupId((prevId) => {
             if (prevId && list.some((g) => g.id === prevId)) {
@@ -66,14 +90,44 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         } catch {
           // Keep authenticated session if group list fetch transiently fails
         }
-      } catch {
-        if (!active) return;
-        setAccessToken(null);
-        setUser(null);
-        setGroups([]);
-        setActiveGroupId(null);
+        return;
+      } catch (err) {
+        lastError = err;
+        if (isAuthRejectionError(err)) {
+          if (!mountedRef.current) return;
+          clearAuthState();
+          setSessionError(null);
+          return;
+        }
+        if (attempt < TRANSIENT_REFRESH_RETRIES) {
+          await new Promise((resolve) => setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS));
+          if (!mountedRef.current) return;
+        }
+      }
+    }
+
+    if (!mountedRef.current) return;
+    if (lastError) {
+      // Transient network/server failure: do not treat as an invalid or logged-out session
+      setSessionError(
+        'Unable to verify your session due to a temporary network or server issue. Please try again.',
+      );
+    }
+  }, [clearAuthState]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    setSessionInvalidatedListener(() => {
+      if (!mountedRef.current) return;
+      clearAuthState();
+      setSessionError(null);
+    });
+
+    async function bootstrapSession() {
+      try {
+        await restoreSession();
       } finally {
-        if (active) {
+        if (mountedRef.current) {
           setInitializing(false);
         }
       }
@@ -81,15 +135,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     void bootstrapSession();
     return () => {
-      active = false;
+      mountedRef.current = false;
+      setSessionInvalidatedListener(null);
     };
-  }, []);
+  }, [clearAuthState, restoreSession]);
+
+  const retrySession = useCallback(async () => {
+    setInitializing(true);
+    try {
+      await restoreSession();
+    } finally {
+      if (mountedRef.current) {
+        setInitializing(false);
+      }
+    }
+  }, [restoreSession]);
 
   const login = useCallback(
     async (email: string, password: string) => {
       const auth = await authApi.login({ email, password });
       setAccessToken(auth.accessToken);
       setUser(auth.user);
+      setSessionError(null);
       await refreshGroups();
     },
     [refreshGroups],
@@ -100,6 +167,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const auth = await authApi.register(payload);
       setAccessToken(auth.accessToken);
       setUser(auth.user);
+      setSessionError(null);
       await refreshGroups();
     },
     [refreshGroups],
@@ -109,23 +177,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await authApi.logout();
     } finally {
-      setAccessToken(null);
-      setUser(null);
-      setGroups([]);
-      setActiveGroupId(null);
+      clearAuthState();
+      setSessionError(null);
     }
-  }, []);
+  }, [clearAuthState]);
 
   const logoutAll = useCallback(async () => {
     try {
       await authApi.logoutAll();
     } finally {
-      setAccessToken(null);
-      setUser(null);
-      setGroups([]);
-      setActiveGroupId(null);
+      clearAuthState();
+      setSessionError(null);
     }
-  }, []);
+  }, [clearAuthState]);
 
   const refreshUser = useCallback(async () => {
     const profile = await usersApi.getMe();
@@ -147,6 +211,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         groups,
         activeGroup,
         initializing,
+        sessionError,
+        retrySession,
         login,
         register,
         logout,
