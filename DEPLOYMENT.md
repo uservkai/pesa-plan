@@ -80,7 +80,7 @@ Never commit or expose actual secret values:
 - **Root Directory:** `apps/web`
 - **Build Command:** `npm run build` (`tsc -b && vite build`)
 - **Output Directory:** `dist` (`apps/web/dist`)
-- **Environment Variable:** `VITE_API_URL=https://pesa-plan.onrender.com/api/v1` *(never place backend secrets in Vercel frontend variables)*
+- **Environment Variable:** **remove `VITE_API_URL`** (or set it to `/api/v1`). The browser must call the API on the *same origin* (`https://pesa-plan.vercel.app/api/v1/...`); `apps/web/vercel.json` proxies `/api/*` to Render. This keeps the refresh cookie first-party so mobile browsers (iOS Safari, Chrome Android, Brave, Firefox) do not drop it and sign users out on reload or desktop-mode switches. *(never place backend secrets in Vercel frontend variables)*
 - **SPA Routing:** [`apps/web/vercel.json`](apps/web/vercel.json) rewrites `/(.*)` to `/index.html`.
 
 ### Client Issues Encountered & Resolutions

@@ -13,6 +13,10 @@ async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);
   const configService = app.get(ConfigService);
 
+  // Behind Vercel (rewrite proxy) -> Render load balancer -> app: trust both hops
+  // so req.ip / rate limiting see the real client address.
+  app.getHttpAdapter().getInstance().set('trust proxy', 2);
+
   app.use(helmet());
   app.use(cookieParser());
 
